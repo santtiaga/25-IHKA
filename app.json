@@ -6,12 +6,9 @@
   "vendor": "custom",
   "loggingId": "OAZC",
   "iconGlyph": "temp",
-  "mguHmi": [
-    "ID7"
-  ],
+  "mguHmi": ["ID7"],
   "requires": {
-    "idrive7-renderd": "2.1.18",
-    "mgu-inputgate": "1.1.0"
+    "idrive7-renderd": "2.1.19"
   },
   "signals": {
     "de.bmw.infotainment.climate.climatemaster.ClimateMaster": {
@@ -39,12 +36,8 @@
     "com.harman.infotainment.systemfunctions.tasu.tasu.InternalTasu": {
       "_optional": "TASU transport for read-only vehicle identification and manually armed IHKA4 rear stratification damper service programme",
       "_instances": "SystemFunctionsInternalTasuInst1",
-      "_methods": [
-        "sendTasuRequest"
-      ],
-      "_broadcasts": [
-        "sendTasuResponse"
-      ]
+      "_methods": ["sendTasuRequest"],
+      "_broadcasts": ["sendTasuResponse"]
     }
   },
   "screens": [
@@ -76,22 +69,10 @@
         "mgu22_expressive": "amber"
       },
       "options": [
-        [
-          "ice",
-          "ID8 Personal"
-        ],
-        [
-          "m_red",
-          "ID8 Sport"
-        ],
-        [
-          "m_tricolour",
-          "ID8 Efficient"
-        ],
-        [
-          "amber",
-          "ID8 Expressive"
-        ]
+        ["ice", "ID8 Personal"],
+        ["m_red", "ID8 Sport"],
+        ["m_tricolour", "ID8 Efficient"],
+        ["amber", "ID8 Expressive"]
       ]
     },
     {
@@ -100,14 +81,8 @@
       "type": "choice",
       "default": "full",
       "options": [
-        [
-          "full",
-          "Full screen"
-        ],
-        [
-          "standard",
-          "Standard"
-        ]
+        ["full", "Full screen"],
+        ["standard", "Standard"]
       ]
     },
     {
@@ -116,14 +91,8 @@
       "type": "choice",
       "default": "auto",
       "options": [
-        [
-          "auto",
-          "GPU 60 fps (default)"
-        ],
-        [
-          "software",
-          "Software"
-        ]
+        ["auto", "GPU 60 fps (default)"],
+        ["software", "Software"]
       ]
     },
     {
@@ -132,18 +101,9 @@
       "type": "choice",
       "default": "auto",
       "options": [
-        [
-          "auto",
-          "Auto"
-        ],
-        [
-          "on",
-          "Always"
-        ],
-        [
-          "off",
-          "Never"
-        ]
+        ["auto", "Auto"],
+        ["on", "Always"],
+        ["off", "Never"]
       ]
     }
   ]

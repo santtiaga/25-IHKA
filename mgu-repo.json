@@ -1,0 +1,38 @@
+{
+  "schema": 1,
+  "components": [
+    {
+      "id": "zone_climate",
+      "kind": "app",
+      "path": ".",
+      "title": "2.5 Zone Climate",
+      "description": "Rear climate control and IHKA diagnostics for BMW MGU",
+      "mguHmi": [
+        "ID7"
+      ],
+      "requires": {
+        "mgu-deploy": "0.6.1",
+        "idrive7-renderd": "2.1.19"
+      },
+      "build": {
+        "python": "kit/tools/build.py",
+        "args": [
+          "{id}"
+        ],
+        "sdk": "oap-sdk",
+        "output": "dist/{id}@{version}.tgz"
+      }
+    }
+  ],
+  "tools": [
+    {
+      "id": "idrive7-renderd",
+      "path": "kit/renderd/prebuilt",
+      "provides": "renderer",
+      "mguHmi": [
+        "ID7",
+        "ID8"
+      ]
+    }
+  ]
+}

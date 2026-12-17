@@ -10,7 +10,7 @@
     "ID7"
   ],
   "requires": {
-    "idrive7-renderd": "2.1.18",
+    "idrive7-renderd": "2.1.19",
     "mgu-inputgate": "1.1.0"
   },
   "signals": {
@@ -53,13 +53,34 @@
       "kind": "canvas",
       "title": "2.5 Zone Climate",
       "buttons": [
-        ["BTN_PAGE", "Next page"],
-        ["BTN_PAGE_PREV", "Previous page"],
-        ["BTN_SETTINGS", "Settings"],
-        ["BTN_GRAB_CATALOG", "Catalog"],
-        ["BTN_IHKA_STOP", "Auto 31 02"],
-        ["BTN_IHKA_ARM", "Arm SYNC"],
-        ["BTN_IHKA_SYNC", "SYNC"]
+        [
+          "BTN_PAGE",
+          "Next page"
+        ],
+        [
+          "BTN_PAGE_PREV",
+          "Previous page"
+        ],
+        [
+          "BTN_SETTINGS",
+          "Settings"
+        ],
+        [
+          "BTN_GRAB_CATALOG",
+          "Catalog"
+        ],
+        [
+          "BTN_IHKA_STOP",
+          "Auto 31 02"
+        ],
+        [
+          "BTN_IHKA_ARM",
+          "Arm SYNC"
+        ],
+        [
+          "BTN_IHKA_SYNC",
+          "SYNC"
+        ]
       ]
     }
   ],

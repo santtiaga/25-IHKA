@@ -1,0 +1,54 @@
+name: Build BMW MGU ID7 Package
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run unit tests and build self-contained car kit
+        run: ./build.sh
+
+      - name: Verify Node.js 8 syntax compatibility
+        run: |
+          python3 - <<'PY'
+          import re, pathlib
+          for f in ["main.js","ihka_actuator.js","vehicle_profile.js","climate_state.js","climate_scale_geometry.js","catalog_grabber.js","someip_interpreter.js","mgu22_theme.js","mgu22_assets.js","kit/tools/extract_sdk.js"]:
+              s = pathlib.Path(f).read_text(encoding="utf-8")
+              assert "?." not in s and "??" not in s and not re.search(r"catch\s*\{", s), f
+          print("Node.js 8 syntax check: PASS")
+          PY
+
+      - name: Run stubbed-HMI preview
+        run: |
+          node kit/tools/preview.js dist/zone_climate preview-out BTN_PAGE BTN_PAGE_PREV render
+          test -s preview-out/main_gfx-0.png
+
+      - name: Upload built BMW ID7 car kit
+        uses: actions/upload-artifact@v4
+        with:
+          name: zone_climate-id7-car-kit
+          path: |
+            dist/mgu-custom-apps.tar.gz
+            dist/zone_climate@*.mgu
+            dist/zone_climate@*.tgz

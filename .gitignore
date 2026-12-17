@@ -1,0 +1,8 @@
+.DS_Store
+__pycache__/
+*.pyc
+.cache/
+dist/
+oap-sdk/
+preview-out/
+scratch_id7_e2e/

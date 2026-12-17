@@ -1,0 +1,150 @@
+{
+  "id": "zone_climate",
+  "title": "2.5 Zone Climate",
+  "description": "Rear climate control and IHKA diagnostics for BMW MGU",
+  "version": "0.2.0",
+  "vendor": "custom",
+  "loggingId": "OAZC",
+  "iconGlyph": "temp",
+  "mguHmi": [
+    "ID7"
+  ],
+  "requires": {
+    "idrive7-renderd": "2.1.18",
+    "mgu-inputgate": "1.1.0"
+  },
+  "signals": {
+    "de.bmw.infotainment.climate.climatemaster.ClimateMaster": {
+      "statusClimateSystemOn": "rs",
+      "statusAirCondAC": "rs",
+      "_optional": "Optional live climate status data; the app remains read-only without this interface",
+      "statusAirCondMaxAC": "rs",
+      "statusTemperature": "rs"
+    },
+    "de.bmw.infotainment.climate.Climate": {
+      "statusSeatHeatingDR": "rs",
+      "statusSeatHeatingDRR": "rs",
+      "statusSeatHeatingPS": "rs",
+      "statusSeatHeatingPSR": "rs",
+      "_optional": "Optional seat-heating status data; the app remains read-only without this interface"
+    },
+    "de.bmw.infotainment.climate.Climate2": {
+      "statusACFront": "rs",
+      "statusAirConditionDRStatus": "rs",
+      "statusActualValuePowerACCompressor": "rs",
+      "_optional": "Optional A/C status data; the app remains read-only without this interface",
+      "statusTemperatureInside": "rs",
+      "statusACFrontFunctions": "rs"
+    },
+    "com.harman.infotainment.systemfunctions.tasu.tasu.InternalTasu": {
+      "_optional": "TASU transport for read-only vehicle identification and manually armed IHKA4 rear stratification damper service programme",
+      "_instances": "SystemFunctionsInternalTasuInst1",
+      "_methods": [
+        "sendTasuRequest"
+      ],
+      "_broadcasts": [
+        "sendTasuResponse"
+      ]
+    }
+  },
+  "screens": [
+    {
+      "name": "MAIN",
+      "kind": "canvas",
+      "title": "2.5 Zone Climate",
+      "buttons": [
+        ["BTN_PAGE", "Next page"],
+        ["BTN_PAGE_PREV", "Previous page"],
+        ["BTN_SETTINGS", "Settings"],
+        ["BTN_GRAB_CATALOG", "Catalog"],
+        ["BTN_IHKA_STOP", "Auto 31 02"],
+        ["BTN_IHKA_ARM", "Arm SYNC"],
+        ["BTN_IHKA_SYNC", "SYNC"]
+      ]
+    }
+  ],
+  "settings": [
+    {
+      "key": "theme",
+      "label": "Color theme",
+      "type": "choice",
+      "default": "ice",
+      "aliases": {
+        "mgu22_personal": "ice",
+        "mgu22_sport": "m_red",
+        "mgu22_efficient": "m_tricolour",
+        "mgu22_expressive": "amber"
+      },
+      "options": [
+        [
+          "ice",
+          "ID8 Personal"
+        ],
+        [
+          "m_red",
+          "ID8 Sport"
+        ],
+        [
+          "m_tricolour",
+          "ID8 Efficient"
+        ],
+        [
+          "amber",
+          "ID8 Expressive"
+        ]
+      ]
+    },
+    {
+      "key": "layout",
+      "label": "Screen layout",
+      "type": "choice",
+      "default": "full",
+      "options": [
+        [
+          "full",
+          "Full screen"
+        ],
+        [
+          "standard",
+          "Standard"
+        ]
+      ]
+    },
+    {
+      "key": "renderer",
+      "label": "Renderer",
+      "type": "choice",
+      "default": "auto",
+      "options": [
+        [
+          "auto",
+          "GPU 60 fps (default)"
+        ],
+        [
+          "software",
+          "Software"
+        ]
+      ]
+    },
+    {
+      "key": "demo",
+      "label": "Demo data",
+      "type": "choice",
+      "default": "auto",
+      "options": [
+        [
+          "auto",
+          "Auto"
+        ],
+        [
+          "on",
+          "Always"
+        ],
+        [
+          "off",
+          "Never"
+        ]
+      ]
+    }
+  ]
+}

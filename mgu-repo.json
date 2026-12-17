@@ -12,7 +12,8 @@
       ],
       "requires": {
         "mgu-deploy": "0.6.1",
-        "idrive7-renderd": "2.1.19"
+        "idrive7-renderd": "2.1.19",
+        "mgu-inputgate": "1.1.0"
       },
       "build": {
         "python": "kit/tools/build.py",
@@ -28,11 +29,35 @@
     {
       "id": "idrive7-renderd",
       "path": "kit/renderd/prebuilt",
+      "title": "GPU renderer",
+      "description": "GPU renderer for the 2.5 Zone Climate app",
       "provides": "renderer",
       "mguHmi": [
         "ID7",
         "ID8"
       ]
+    },
+    {
+      "id": "mgu-inputgate",
+      "path": "kit/renderd/prebuilt",
+      "version": "1.1.0",
+      "title": "Controller gate",
+      "description": "Routes iDrive controller input to full-screen apps; loads into the HMI at the next head-unit start",
+      "needs": [
+        "renderer"
+      ],
+      "optional": false,
+      "mguHmi": [
+        "ID7"
+      ],
+      "preload": {
+        "library": "mgu-inputgate.so",
+        "unit": "hmi.service",
+        "process": "HmiMain3D",
+        "strikes": 2,
+        "checkAfterSeconds": 120,
+        "healthySeconds": 60
+      }
     }
   ]
 }

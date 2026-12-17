@@ -5,6 +5,7 @@
   "title": "GPU renderer",
   "description": "The apps' own GPU renderer (mgu-render): draws them at 60 fps, beside the MGU Store's Renderer; installed with the apps (iDrive 7 and iDrive 8)",
   "mguHmi": ["ID7", "ID8"],
+  "mguProvides": "renderer",
   "optional": true,
   "uninstallable": true,
   "requires": { "mgu-deploy": "0.6.1" },

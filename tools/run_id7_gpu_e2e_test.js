@@ -311,6 +311,15 @@ function clickCanvasTarget(hu, key) {
     hu.display._touch(3, cx, cy);
 }
 
+async function waitForTarget(hu, key, maxMs) {
+    const deadline = Date.now() + (maxMs || 1500);
+    while (Date.now() < deadline) {
+        const list = (hu.display && hu.display.pageTargets) || [];
+        if (list.some((t) => t.key === key)) return;
+        await sleep(40);
+    }
+}
+
 async function main() {
     fs.mkdirSync(OUT_DIR, { recursive: true });
     const isExternalKit = KIT_ROOT !== APP_ROOT;
@@ -340,15 +349,18 @@ async function main() {
     const results = [];
     try {
         // 1. Boot ready on Page 0 (Climate · Rear zone, ID8 Personal) with real G31 LCI ECUs:
-        //    zero unsolicited 0x31 writes at startup, yet live control buttons (rear_p70, rear_stop, ...) are immediately active!
+        //    zero unsolicited 0x31 writes at startup, live control buttons active, and NO duplicate top page tabs!
         results.push(await runScenario('01_id7_climate_personal_live_ready', stageDist, catalogFile, 'ice', async (hu, sig, tel) => {
             assert(tel.tasuRequests.some((r) => r.target === 0xDF && r.sid === 0x22), 'Expected functional 22 F1 50');
             assert(tel.tasuRequests.some((r) => r.target === 0x12 && r.sid === 0x22), 'Expected physical 22 F1 90 VIN');
             assert(!tel.tasuRequests.some((r) => r.sid === 0x31 || r.sid === 0x10 || r.sid === 0x3E),
                 'No unsolicited 0x31/0x10/0x3E writes before user action');
             const keys = ((hu.display && hu.display.pageTargets) || []).map((t) => t.key);
-            assert(keys.indexOf('rear_p70') >= 0 && keys.indexOf('rear_stop') >= 0,
-                'Expected live damper controls immediately on Page 0 (found: ' + keys.join(', ') + ')');
+            assert(keys.indexOf('rear_p70') >= 0 && keys.indexOf('rear_stop') >= 0 && keys.indexOf('rail_5') >= 0,
+                'Expected live damper controls + side rail targets on Page 0 (found: ' + keys.join(', ') + ')');
+            const topTabs = hu.display._tabList().tabs;
+            assert.deepStrictEqual(topTabs, ['Settings'],
+                'Expected no duplicate top page tabs (only Settings in header), got: ' + JSON.stringify(topTabs));
         }));
 
         // 2. Direct live drag on Page 0 45° rear stratification scale (NO Arm click required!) -> 25.0 °C -> 31 01 A1 22 17 35
@@ -364,23 +376,22 @@ async function main() {
             assert.deepStrictEqual(startReq.data, [0x01, 0xA1, 0x22, 0x17, 0x35], 'Expected 25.0 °C -> 53% (0x35)');
         }));
 
-        // 3. Page 2 (System) — resolved IHKA_G05 [0F2830], BDC_G05, HU_MGU, VIN WBA31BN080CF89845
+        // 3. Page 2 (System) via side rail click (rail_2) — resolved IHKA_G05 [0F2830], BDC_G05, HU_MGU, VIN WBA31BN080CF89845
         results.push(await runScenario('04_id7_system_identified', stageDist, catalogFile, 'ice', async (hu) => {
-            await hu.handlers.BTN_PAGE({});
-            await hu.handlers.BTN_PAGE({});
+            clickCanvasTarget(hu, 'rail_2');
+            await sleep(80);
         }));
 
-        // 4. Page 5 (IHKA service) — direct 70% Warm preset (NO Arm click!) with Extended Session 10 03 + 31 03 Read Result
+        // 4. Page 5 (IHKA service) via side rail click (rail_5) — direct 70% Warm preset + Extended Session 10 03 + 31 03 Read Result
         results.push(await runScenario('06_id7_ihka_service_live_flow', stageDist, catalogFile, 'ice', async (hu, sig, tel) => {
-            for (let k = 0; k < 5; k++) await hu.handlers.BTN_PAGE({});
-            await hu.loopFn();
+            clickCanvasTarget(hu, 'rail_5');
+            await waitForTarget(hu, 'svc_p70', 1500);
             // Trigger 70% Warm preset (28.0 °C -> 0x46): NRC 7E -> auto 10 03 -> re-sends 31 01 -> 71 01!
-            await clickCanvasTarget(hu, 'svc_p70');
-            await sleep(160);
-            await hu.loopFn();
+            clickCanvasTarget(hu, 'svc_p70');
+            await waitForTarget(hu, 'ihka_result', 2000);
             // Query routine results via Read Result (31 03)
-            await clickCanvasTarget(hu, 'ihka_result');
-            await sleep(120);
+            clickCanvasTarget(hu, 'ihka_result');
+            await sleep(220);
             await hu.loopFn();
 
             const seq = tel.tasuRequests.filter((r) => r.target === 0x78 && r.sid !== 0x3E).map((r) => [r.sid, r.data]);
@@ -394,12 +405,12 @@ async function main() {
 
         // 5. Page 5 (IHKA service) — direct 35% Mid -> Stop / Auto (31 02) release + Default Session (10 01) restore
         results.push(await runScenario('06b_id7_ihka_service_released_auto', stageDist, catalogFile, 'ice', async (hu, sig, tel) => {
-            for (let k = 0; k < 5; k++) await hu.handlers.BTN_PAGE({});
-            await hu.loopFn();
-            await clickCanvasTarget(hu, 'svc_p35');
-            await sleep(160);
+            clickCanvasTarget(hu, 'rail_5');
+            await waitForTarget(hu, 'svc_p35', 1500);
+            clickCanvasTarget(hu, 'svc_p35');
+            await waitForTarget(hu, 'ihka_stop', 2000);
             await hu.handlers.BTN_IHKA_STOP({});
-            await sleep(160);
+            await sleep(220);
             await hu.loopFn();
 
             const seq = tel.tasuRequests.filter((r) => r.target === 0x78 && r.sid !== 0x3E).map((r) => [r.sid, r.data]);

@@ -764,7 +764,7 @@ mgu.run({
                             : ihkaUnit()
                                 ? [{ text: 'INELIGIBLE', color: 'warn' }]
                                 : [{ text: 'SCANNING', color: 'accent' }];
-            G.frame(cv, theme, PAGES, page, badges);
+            G.frame(cv, theme, [], -1, badges);
             await ui.image('MAIN_GFX', cv);
         }
 

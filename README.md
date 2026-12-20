@@ -20,9 +20,9 @@
 ```
 
 Сборка создаст в `dist/`:
-- `dist/mgu-custom-apps.tar.gz` и `dist/mgu-custom-apps/` — готовый установочный комплект на ГУ (`deploy-car.sh`, `mgu-app-install.sh`, `mgu-renderd`, `mgu-inputgate.so`, `extract_sdk.js`, `apps/zone_climate@0.2.0.mgu`, проверенный `KIT_SUMS`);
-- `dist/zone_climate@0.2.0.mgu` — пакет приложения для `mgu-app-install.sh`;
-- `dist/zone_climate@0.2.0.tgz` — пакет формата OAP/npm.
+- `dist/mgu-custom-apps.tar.gz` и `dist/mgu-custom-apps/` — готовый установочный комплект на ГУ (`deploy-car.sh`, `mgu-app-install.sh`, `mgu-renderd`, `mgu-inputgate.so`, `extract_sdk.js`, `apps/santtiaga_25ihka@0.2.0.mgu`, проверенный `KIT_SUMS`);
+- `dist/santtiaga_25ihka@0.2.0.mgu` — пакет приложения для `mgu-app-install.sh`;
+- `dist/santtiaga_25ihka@0.2.0.tgz` — пакет формата OAP/npm.
 
 > **Как работает BMW `oap-sdk`:** проприетарный `oap-sdk` BMW не хранится в публичном репозитории. При установке на голову `mgu-app-install.sh` автоматически извлекает `oap-sdk` из штатного приложения на вашем ГУ (например, `x_call`) с помощью встроенного Node 8–совместимого `extract_sdk.js`. При желании можно заранее положить локальный `oap-sdk/` в корень репозитория (`node kit/tools/extract_sdk.js /path/to/app.js oap-sdk`) и собрать с `./build.sh --require-sdk`.
 

@@ -2,7 +2,7 @@
 # Self-contained build + test + car-kit packaging for 2.5 Zone Climate (macOS & Linux).
 #
 # Usage:
-#   ./build.sh                 # English build -> dist/mgu-custom-apps.tar.gz + dist/zone_climate@0.2.0.mgu
+#   ./build.sh                 # English build -> dist/mgu-custom-apps.tar.gz + dist/santtiaga_25ihka@0.2.0.mgu
 #   ./build.sh --language ru   # Russian build -> dist/mgu-custom-apps-ru.tar.gz
 #   ./build.sh --require-sdk   # Require local oap-sdk/ instead of unit-SDK auto-extract
 set -eu

@@ -626,7 +626,11 @@ function drawClimateChromeTile(cv, t, x, y, iconName, label, value, active, acce
     if (!disabled && typeof o.onClick === 'function' && cv && typeof cv.target === 'function') {
         const padX = Math.round(8 * scale);
         const padY = Math.round(3 * scale);
-        cv.target(x + padX, y + padY, w - padX * 2, h - padY * 2, o.onClick, o.key || label, 12, o.targetOpts || null);
+        const tgtOpts = Object.assign({
+            focusStyle: 'mgu22_tile',
+            focusColors: { a0: t.cursorA0, a1: t.cursorA1, a2: t.cursorA2, edge: t.edgeE2 }
+        }, o.targetOpts || {});
+        cv.target(x + padX, y + padY, w - padX * 2, h - padY * 2, o.onClick, o.key || label, 12, tgtOpts);
     }
 }
 

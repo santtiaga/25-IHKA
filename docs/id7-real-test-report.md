@@ -1,6 +1,6 @@
-# BMW ID7 Real GPU E2E Verification Report (`v0.3.1`)
+# BMW ID7 Real GPU E2E Verification Report (`v0.3.2`)
 
-Verification summary for **2.5 Zone Climate `0.3.1`** (`santtiaga_25ihka`) targeting **BMW MGU ID7 (`1920×720`, `mgu-render/1`, OpenGL ES 2, Node.js 8)** with the native **MGU22 (OS 8 / ID8)** visual layer, single-tab Climate layout (plus temporary pre-release `Debug` tab), iDrive ZBE4 rotary-first segmented temperature scale, and `IHKA4` (`0x78`, `IHKA_G05` / `0F2830`, PN `64115B3ED63` → `64115B79352`) rear stratification damper service programme (`RoutineControl 0x31`, RID `0xA122`, selector `0x17`).
+Verification summary for **2.5 Zone Climate `0.3.2`** (`santtiaga_25ihka`) targeting **BMW MGU ID7 (`1920×720`, `mgu-render/1`, OpenGL ES 2, Node.js 8)** with the native **MGU22 (OS 8 / ID8)** visual layer, title-only top HMI header (no `Settings` clutter), borderless MGU22 scale & tile illumination (`fx_buttonbarslider` / `id8_cursor`), single-tab Climate layout (plus temporary pre-release `Debug` tab), iDrive ZBE4 rotary-first segmented temperature scale, and `IHKA4` (`0x78`, `IHKA_G05` / `0F2830`, PN `64115B3ED63` → `64115B79352`) rear stratification damper service programme (`RoutineControl 0x31`, RID `0xA122`, selector `0x17`).
 
 ## Reproducing Locally
 
@@ -13,26 +13,27 @@ for t in tests/*.test.js; do node "$t"; done
 # Standalone build + KIT_SUMS verification
 ./build.sh
 
-# Real ID7 mgu-renderd OpenGL ES 2 replay (8 scenarios, outputs 1920x720 PNGs)
-node tools/run_id7_gpu_e2e_test.js
+# Real ID7 mgu-renderd OpenGL ES 2 replay (9 scenarios, outputs 1920x720 PNGs)
+node tools/run_id7_gpu_e2e_test.js --out /tmp/id7_e2e
 ```
 
 ## Verified Scenarios (`1920×720`, `mgu-render/1`, `llvmpipe` OpenGL ES 2)
 
 | # | Scenario | Verified Runtime / UDS / Rotary Sequence | Stream & Render Check |
 | :--- | :--- | :--- | :--- |
-| 1 | `01_id7_standby_raw_cabin_temp` | Functional `22 F1 50` (`78 0F2830` → `IHKA_G05`) + physical `22 F1 90` (`WBA31BN080CF89845`); `barH() === 0`; 2 left-rail tabs (`Climate`, `Debug`), clean top bar (`Settings` only); `Temperature` shows `21.4 °C` raw cabin temp with dimmed pointer at `21.4 °C`; strictly zero `0x31` TX | **PASS** — 5 frames, `1920×720`, `M.IMAGE = 0` |
-| 2 | `02_id7_armed_rotary_first_scale` | `REAR CLIMA` ON → `_ring()[0] === 'tgt:rear_scale'` (scale is first selectable element); rotary press enters edit mode → `+7` detents (`21.5 → 25.0 °C`) → rotary confirm sends `31 01 A1 22 17 35` → `71 01 A1 22 17 01 35` | **PASS** — 25 frames, `1920×720`, `M.IMAGE = 0` |
-| 3 | `03_id7_max_ac_0pct` | `MAX A/C` button → `16.0 °C` → `31 01 A1 22 17 00` (`0%`) → `71 01 A1 22 17 01 00` | **PASS** — 16 frames, `1920×720`, `M.IMAGE = 0` |
-| 4 | `04_id7_max_heat_70pct_ext_session` | `MAX HEAT` button in `ID8 Sport` → `28.0 °C` → NRC `0x7E` → automatic `10 03` Extended Session → retry `31 01 A1 22 17 46` (`70%`) → `71 01 A1 22 17 01 46` | **PASS** — 16 frames, `1920×720`, `M.IMAGE = 0` |
-| 5 | `05_id7_sync_100pct` | `SYNC` button → `31 01 A1 22 17 64` (`100%`) → `71 01 A1 22 17 02 64` | **PASS** — 16 frames, `1920×720`, `M.IMAGE = 0` |
-| 6 | `06_id7_rear_clima_release_auto` | `REAR CLIMA` OFF → `31 02 A1 22 17` + `10 01` Default Session restore → returns to inactive `raw cabin temp` readout | **PASS** — 31 frames, `1920×720`, `M.IMAGE = 0` |
-| 7 | `07_id7_debug_tab_temp` | Temporary `Debug` tab (`rail_1`): `31 03 A1 22 17` Read Result (`01 46`), `Grab Catalog` (`1263 B`), live SOME/IP signals, timestamped UDS audit log | **PASS** — 37 frames, `1920×720`, `M.IMAGE = 0` |
-| 8 | `08_id7_ineligible_ecu_blocked` | `0x78` reports `0F21B0` (`IHKA_G11`): `REAR CLIMA` and scale disabled, quiet warning notice shown, strictly zero `0x31` TX | **PASS** — 5 frames, `1920×720`, `M.IMAGE = 0` |
+| 1 | `01_id7_standby_raw_cabin_temp` | Functional `22 F1 50` (`78 0F2830` → `IHKA_G05`) + physical `22 F1 90` (`WBA31BN080CF89845`); `barH() === 0`; 2 left-rail tabs (`Climate`, `Debug`), title-only top header (`tabs === []`, no `Settings`); `Temperature` shows `21.4 °C` raw cabin temp with dimmed pointer at `21.4 °C`; strictly zero `0x31` TX | **PASS** — `1920×720`, `M.IMAGE = 0` |
+| 2 | `02_id7_armed_rotary_first_scale` | `REAR CLIMA` ON → `_ring()[0] === 'tgt:rear_scale'` (scale is first selectable element with borderless MGU22 ambient illumination); rotary press enters edit mode → `+7` detents (`21.5 → 25.0 °C`) → rotary confirm sends `31 01 A1 22 17 35` → `71 01 A1 22 17 01 35` | **PASS** — `1920×720`, `M.IMAGE = 0` |
+| 2b | `02b_id7_scale_rotary_editing` | Live rotary dialing (`scaleRotaryEditing === true`, `25.0 °C`): verifies borderless MGU22 `IsEditMode` dual light beams, moving bottom specular hotspot, and thermal pointer halo without any rectangular stroke box | **PASS** — `1920×720`, `M.IMAGE = 0` |
+| 3 | `03_id7_max_ac_0pct` | `MAX A/C` button → `16.0 °C` → `31 01 A1 22 17 00` (`0%`) → `71 01 A1 22 17 01 00` | **PASS** — `1920×720`, `M.IMAGE = 0` |
+| 4 | `04_id7_max_heat_70pct_ext_session` | `MAX HEAT` button in `ID8 Sport` → `28.0 °C` → NRC `0x7E` → automatic `10 03` Extended Session → retry `31 01 A1 22 17 46` (`70%`) → `71 01 A1 22 17 01 46` | **PASS** — `1920×720`, `M.IMAGE = 0` |
+| 5 | `05_id7_sync_100pct` | `SYNC` button → `31 01 A1 22 17 64` (`100%`) → `71 01 A1 22 17 02 64` | **PASS** — `1920×720`, `M.IMAGE = 0` |
+| 6 | `06_id7_rear_clima_release_auto` | `REAR CLIMA` OFF → `31 02 A1 22 17` + `10 01` Default Session restore → returns to inactive `raw cabin temp` readout | **PASS** — `1920×720`, `M.IMAGE = 0` |
+| 7 | `07_id7_debug_tab_temp` | Temporary `Debug` tab (`rail_1`): `31 03 A1 22 17` Read Result (`01 46`), `Grab Catalog` (`1263 B`), live SOME/IP signals, timestamped UDS audit log | **PASS** — `1920×720`, `M.IMAGE = 0` |
+| 8 | `08_id7_ineligible_ecu_blocked` | `0x78` reports `0F21B0` (`IHKA_G11`): `REAR CLIMA` and scale disabled, quiet warning notice shown, strictly zero `0x31` TX | **PASS** — `1920×720`, `M.IMAGE = 0` |
 
 ## Constraints Verified
 
 - **Node.js 8 syntax compatibility:** Verified across all 13 runtime JS files (`app.json` targets BMW MGU ID7 Node.js 8 runtime).
 - **`mgu-render/1` protocol compliance:** Every captured GPU stream uploads `M.ATLAS (4)` and cached `M.LAYER (6)` shell frames with **0** forbidden `M.IMAGE (11)` commands.
-- **MGU22 native design audit:** Clean `PanelBasic` specular edge (no ID7 corner stripe or theme badge), direct-on-glass `Climate` surface (no nested drawer card or footer strip), native `Global_FontSize_ClimateTemp` hierarchy (`Temperature` + `64 px` value + `30 px` `°C`), genuine `climatecontrol_button.png` idle vs `climatecontrol_button_selected.png` active light-cone states with single-row labels, SDF anti-aliased `cv.quad` pointer, unboxed `SelectionBar` active cursor, and tight `CursorA0`/`CursorA1` rotary focus ring.
+- **MGU22 native design language:** Title-only top header (`headerSettings: false`, zero `Settings` next to title), pure `PanelBasic` specular edge, direct-on-glass `Climate` surface, genuine `climatecontrol_button.png` idle vs `climatecontrol_button_selected.png` active trapezoid states, solid SDF anti-aliased `cv.quad` pointer, unboxed `SelectionBar`, and borderless MGU22 `fx_buttonbarslider` / `id8_cursor` illumination on the focused and actively dialed temperature scale.
 - **Safety interlocks:** Startup remains strictly read-only (`22 F1 50` / `22 F1 90`); `0x31` writes require explicit `REAR CLIMA` activation, exact `0x78` `IHKA_G05` (`0F2830`), `0–70%` thermal clamp (`100%` reserved for `SYNC`), and `maxRetries: 0`.

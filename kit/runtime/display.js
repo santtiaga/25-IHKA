@@ -277,8 +277,13 @@ class Display {
         const h = geometryFor(g && g.screen);
         return !!(g && g.ready && g.native && g.touch && this.layout() === 'full' && g.screen.w === h.screen.w && g.screen.h === h.screen.h);
     }
-    /** Settings is the header's last tab where the kit runs the screen (the app has a Settings button). */
-    hasSettings() { return !!(this.screen && (this.screen.buttons || []).some((b) => b[0] === 'BTN_SETTINGS')); }
+    /** Settings is the header's last tab where the kit runs the screen (unless hidden via headerSettings: false or hideButton). */
+    hasSettings() {
+        return !!(this.screen &&
+            this.screen.headerSettings !== false &&
+            !this.ownHidden.has('BTN_SETTINGS') &&
+            (this.screen.buttons || []).some((b) => b[0] === 'BTN_SETTINGS'));
+    }
     /** The header's tabs: the app's, then Settings. { tabs, sel, badges, settings: index or -1 } */
     _tabList() {
         const base = this.tabInfo || { tabs: [], sel: -1, badges: [] };
@@ -964,25 +969,154 @@ class Display {
         const k = pl.scale, onPage = (key) => !this.sheet && key && (this.pageTargets || []).find((q) => 'tgt:' + q.key === key);
         const age = Date.now() - this.pressedT, pt = onPage(this.focusKey), pp = age < PRESS_MS && onPage(this.pressed);
         if (pp) {
-            // lit at once and fading; a ring in the selection colour spreading from it and fading (as the Store's)
+            // lit at once and fading; MGU22 glow targets pulse softly without a boxy stroke ring
             const px = pp.x * k + pl.ox, py = pp.y * k + pl.oy, pw = pp.w * k, ph = pp.h * k, pr = (pp.r != null ? pp.r : pp.h / 2) * k;
-            const f = age / PRESS_MS, d = (2 + 14 * f) * k;
-            c.roundRect(px, py, pw, ph, pr, G.withAlpha(t.sel || t.accent, 0.35 * (1 - f)));
-            c.strokeRoundRect(px - d, py - d, pw + 2 * d, ph + 2 * d, pr + d, (3 * (1 - f) + 1) * k, G.withAlpha(t.sel || t.accent, 0.7 * (1 - f)));
+            const f = age / PRESS_MS, pOpts = pp.opts || {};
+            const pCol = (pOpts.focusColors && pOpts.focusColors.a1) || t.sel || t.accent;
+            if (pOpts.focusStyle === 'mgu22_glow') {
+                c.rampRect(px, py + ph - 5 * k, pw, 5 * k, 2.5 * k, [
+                    G.withAlpha(pCol, 0),
+                    G.withAlpha(pCol, 0.55 * (1 - f)),
+                    G.withAlpha((pOpts.focusColors && pOpts.focusColors.a0) || '#ffffff', 0.85 * (1 - f)),
+                    G.withAlpha(pCol, 0.55 * (1 - f)),
+                    G.withAlpha(pCol, 0)
+                ]);
+                c.roundRect(px, py, pw, ph, pr, G.withAlpha(pCol, 0.14 * (1 - f)));
+            } else {
+                const d = (2 + 14 * f) * k;
+                c.roundRect(px, py, pw, ph, pr, G.withAlpha(t.sel || t.accent, 0.35 * (1 - f)));
+                c.strokeRoundRect(px - d, py - d, pw + 2 * d, ph + 2 * d, pr + d, (3 * (1 - f) + 1) * k, G.withAlpha(t.sel || t.accent, 0.7 * (1 - f)));
+            }
         }
         // the controller on a page that scrolls: a frame round the page; on a list (cv.scroll = { y, bar }) its
         // scroll bar in the colour of the selection (bar: where the page drew it, so it moves with the list)
         const sb = this.focusKey === 'scroll' && !this.sheet && this.pageScroll;
         if (sb === true) c.strokeRoundRect(hx + 6, FULL.headH + 6, W - hx - 12, H - this.barH() - FULL.headH - 12, 14, 3, G.withAlpha(t.sel || t.accent, 0.8));
         else if (sb && sb.bar) c.roundRect((sb.bar.x - 2) * k + pl.ox, sb.bar.y * k + pl.oy, (sb.bar.w + 4) * k, sb.bar.h * k, (sb.bar.w / 2 + 2) * k, t.sel || t.accent);
-        // the controller's mark: MGU22-style refined luminous contour (CursorA0/CursorA1 halo, intensified in edit mode)
+        // the controller's mark: native BMW MGU22 borderless illumination (fx_buttonbarslider / id8_cursor)
+        // for scale & trapezoid climate tiles, or refined contour for standard rectangular buttons
         if (pt) {
             const S = t.sel || t.accent, fx = pt.x * k + pl.ox, fy = pt.y * k + pl.oy, fw = pt.w * k, fh = pt.h * k, fr = (pt.r != null ? pt.r : pt.h / 2) * k;
-            const editing = !!(pt.opts && typeof pt.opts.isEditing === 'function' && pt.opts.isEditing());
-            const rim = editing ? S : (t.cursorA0 || '#fff5e8');
-            c.roundRect(fx, fy, fw, fh, fr, G.withAlpha(S, editing ? 0.11 : 0.04));
-            c.strokeRoundRect(fx - 3, fy - 3, fw + 6, fh + 6, fr + 3, editing ? 6 : 4, G.withAlpha(S, editing ? 0.56 : 0.34));
-            c.strokeRoundRect(fx - 1, fy - 1, fw + 2, fh + 2, fr + 1, editing ? 2.5 : 1.8, G.withAlpha(rim, editing ? 0.98 : 0.9));
+            const opts = pt.opts || {};
+            const editing = !!(typeof opts.isEditing === 'function' && opts.isEditing());
+            const fc = opts.focusColors || {};
+            const a0 = fc.a0 || t.cursorA0 || '#fff5e8';
+            const a1 = fc.a1 || S;
+            const a2 = fc.a2 || t.accent || S;
+            const edge = fc.edge || '#cfe7ff';
+            if (opts.focusStyle === 'mgu22_glow') {
+                // Native BMW MGU22 fx_buttonbarslider + id8_cursor_menudock illumination (ZERO rectangle border):
+                // 1) Soft vertical ambient glass wash (center stays crystal clear, ends melt into PanelBasic glass)
+                c.card(fx, fy, fw, fh, fr, editing ? [
+                    [0.00, G.withAlpha(a1, 0.15)],
+                    [0.24, G.withAlpha(a2, 0.04)],
+                    [0.50, G.withAlpha(a2, 0.01)],
+                    [0.78, G.withAlpha(a2, 0.09)],
+                    [1.00, G.withAlpha(a1, 0.24)]
+                ] : [
+                    [0.00, G.withAlpha(a1, 0.07)],
+                    [0.24, G.withAlpha(a2, 0.02)],
+                    [0.52, G.withAlpha(a2, 0.00)],
+                    [0.80, G.withAlpha(a2, 0.05)],
+                    [1.00, G.withAlpha(a1, 0.15)]
+                ]);
+                // 2) Tapered upward ambient bloom inside bottom edge + subtle light spill below onto PanelBasic glass
+                const bBloomH = (editing ? 22 : 14) * k;
+                const bSpillH = (editing ? 11 : 7) * k;
+                c.rampRect(fx + fw * 0.04, fy + fh - bBloomH, fw * 0.92, bBloomH, 4 * k, [
+                    G.withAlpha(a2, 0),
+                    G.withAlpha(a2, editing ? 0.16 : 0.09),
+                    G.withAlpha(a1, editing ? 0.34 : 0.20),
+                    G.withAlpha(a2, editing ? 0.16 : 0.09),
+                    G.withAlpha(a2, 0)
+                ]);
+                c.rampRect(fx + fw * 0.08, fy + fh, fw * 0.84, bSpillH, 3 * k, [
+                    G.withAlpha(a2, 0),
+                    G.withAlpha(a2, editing ? 0.13 : 0.07),
+                    G.withAlpha(a1, editing ? 0.24 : 0.13),
+                    G.withAlpha(a2, editing ? 0.13 : 0.07),
+                    G.withAlpha(a2, 0)
+                ]);
+                // 3) Soft top specular aura (gentle in focus, intensified in IsEditMode)
+                const tBloomH = (editing ? 14 : 8) * k;
+                c.rampRect(fx + fw * 0.06, fy, fw * 0.88, tBloomH, 4 * k, [
+                    G.withAlpha(a2, 0),
+                    G.withAlpha(a2, editing ? 0.12 : 0.05),
+                    G.withAlpha(a1, editing ? 0.24 : 0.11),
+                    G.withAlpha(a2, editing ? 0.12 : 0.05),
+                    G.withAlpha(a2, 0)
+                ]);
+                // 4) Tapered horizontal CursorA0/CursorA1 specular light beams (bottom primary + top highlight)
+                const botBarW = fw * (editing ? 0.94 : 0.86);
+                const botBarX = fx + (fw - botBarW) / 2;
+                const botBarH = (editing ? 3.2 : 2.2) * k;
+                c.rampRect(botBarX, fy + fh - botBarH, botBarW, botBarH, botBarH / 2, [
+                    G.withAlpha(a2, 0),
+                    G.withAlpha(a2, editing ? 0.56 : 0.38),
+                    G.withAlpha(a1, editing ? 0.92 : 0.78),
+                    G.withAlpha(a0, 1.0),
+                    G.withAlpha(a1, editing ? 0.92 : 0.78),
+                    G.withAlpha(a2, editing ? 0.56 : 0.38),
+                    G.withAlpha(a2, 0)
+                ]);
+                const topBarW = fw * (editing ? 0.90 : 0.76);
+                const topBarX = fx + (fw - topBarW) / 2;
+                const topBarH = (editing ? 2.2 : 1.4) * k;
+                c.rampRect(topBarX, fy, topBarW, topBarH, topBarH / 2, [
+                    G.withAlpha(edge, 0),
+                    G.withAlpha(a1, editing ? 0.54 : 0.26),
+                    G.withAlpha(a0, editing ? 0.96 : 0.62),
+                    G.withAlpha(a1, editing ? 0.54 : 0.26),
+                    G.withAlpha(edge, 0)
+                ]);
+                // 5) Moving specular hotspot gliding along the bottom beam aligned to pointer X
+                if (typeof opts.anchorFrac === 'number' && isFinite(opts.anchorFrac)) {
+                    const pad = (opts.anchorPad || 0) * k;
+                    const ax = fx + pad + Math.max(0, Math.min(1, opts.anchorFrac)) * Math.max(1, fw - 2 * pad);
+                    const spotW = (editing ? 220 : 150) * k;
+                    const spotH = (editing ? 4.4 : 3.0) * k;
+                    const sx0 = Math.max(fx + 6 * k, ax - spotW / 2);
+                    const sx1 = Math.min(fx + fw - 6 * k, ax + spotW / 2);
+                    if (sx1 > sx0 + 4) {
+                        c.rampRect(sx0, fy + fh - spotH, sx1 - sx0, spotH, spotH / 2, [
+                            G.withAlpha(a0, 0),
+                            G.withAlpha(a1, editing ? 0.68 : 0.44),
+                            G.withAlpha(a0, editing ? 1.0 : 0.86),
+                            G.withAlpha(a1, editing ? 0.68 : 0.44),
+                            G.withAlpha(a0, 0)
+                        ]);
+                    }
+                }
+            } else if (opts.focusStyle === 'mgu22_tile') {
+                // Native BMW MGU22 trapezoid button focus: luminous top crown + soft trapezoid sheen
+                const crownW = fw * 0.54;
+                const crownX = fx + (fw - crownW) / 2;
+                c.quad([
+                    [fx + fw * 0.22, fy],
+                    [fx + fw * 0.78, fy],
+                    [fx + fw * 0.96, fy + fh],
+                    [fx + fw * 0.04, fy + fh]
+                ], G.withAlpha(a1, 0.09));
+                c.rampRect(crownX - 18 * k, fy - 3 * k, crownW + 36 * k, 11 * k, 5 * k, [
+                    G.withAlpha(a2, 0),
+                    G.withAlpha(a1, 0.34),
+                    G.withAlpha(a0, 0.48),
+                    G.withAlpha(a1, 0.34),
+                    G.withAlpha(a2, 0)
+                ]);
+                c.rampRect(crownX, fy, crownW, 3.2 * k, 1.6 * k, [
+                    G.withAlpha(a1, 0),
+                    G.withAlpha(a1, 0.85),
+                    G.withAlpha(a0, 1.0),
+                    G.withAlpha(a1, 0.85),
+                    G.withAlpha(a1, 0)
+                ]);
+            } else {
+                const rim = editing ? S : a0;
+                c.roundRect(fx, fy, fw, fh, fr, G.withAlpha(S, editing ? 0.11 : 0.04));
+                c.strokeRoundRect(fx - 3, fy - 3, fw + 6, fh + 6, fr + 3, editing ? 6 : 4, G.withAlpha(S, editing ? 0.56 : 0.34));
+                c.strokeRoundRect(fx - 1, fy - 1, fw + 2, fh + 2, fr + 1, editing ? 2.5 : 1.8, G.withAlpha(rim, editing ? 0.98 : 0.9));
+            }
         }
         // the strip's bottom edge continues under the see-through part
         c.fillRect(sx, 0, W - sx, FULL.headH, HMI.headBg);

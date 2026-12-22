@@ -369,7 +369,7 @@ async function main() {
                 'No unsolicited 0x31/0x10/0x3E writes while disarmed');
             assert.strictEqual(hu.display.buttons().length, 0, 'Expected zero bottom-bar buttons');
             assert.strictEqual(hu.display.barH(), 0, 'Expected bottom bar height === 0');
-            assert.deepStrictEqual(hu.display._tabList().tabs, ['Settings'], 'Expected only Settings in top header');
+            assert.deepStrictEqual(hu.display._tabList().tabs, [], 'Expected clean title-only top header (no Settings)');
 
             const keys = ((hu.display && hu.display.pageTargets) || []).map((t) => t.key);
             assert(keys.indexOf('btn_rear_clima') >= 0, 'Expected REAR CLIMA toggle target');
@@ -386,15 +386,15 @@ async function main() {
         // 2. Armed state (REAR CLIMA ON) + iDrive ZBE4 Rotary-First control on temperature scale:
         //    - Click REAR CLIMA -> arms IHKA, activates segmented gradient scale & 3 preset buttons
         //    - Scale MUST be element #0 (FIRST selectable element) in display._ring()!
-        //    - First rotary turn lands on tgt:rear_scale; press enters edit mode; +7 CW detents steps 21.5 -> 25.0 °C;
-        //      press confirms & immediately sends 31 01 A1 22 17 35 (53%)!
+        //    - First rotary turn lands on tgt:rear_scale (MGU22 borderless bottom/top illumination);
+        //      press enters edit mode; +7 CW detents steps 21.5 -> 25.0 °C; press confirms & sends 31 01 A1 22 17 35!
         results.push(await runScenario('02_id7_armed_rotary_first_scale', stageDist, catalogFile, 'ice', async (hu, sig, tel) => {
             clickCanvasTarget(hu, 'btn_rear_clima');
             await waitForTarget(hu, 'rear_scale', 1500);
             await hu.loopFn();
 
             const ring = hu.display._ring();
-            assert(ring.length >= 7, 'Expected full rotary ring when armed');
+            assert(ring.length >= 6, 'Expected full rotary ring when armed');
             assert.strictEqual(ring[0].k, 'tgt:rear_scale',
                 'Temperature scale MUST be the very first element in rotary ring, got: ' + ring.map((p) => p.k).join(', '));
 
@@ -413,8 +413,7 @@ async function main() {
             await sleep(80);
             await hu.loopFn();
 
-            // Keep edit state visible for the rendered frame OR confirm with press:
-            // Press knob to confirm -> flushes 31 01 A1 22 17 35 immediately!
+            // Press knob to confirm -> flushes 31 01 A1 22 17 35 immediately, keeping scale focused!
             sendRotary(hu, 108, true, 0);
             sendRotary(hu, 108, false, 0);
             await sleep(150);
@@ -423,6 +422,22 @@ async function main() {
             const startReq = tel.tasuRequests.find((r) => r.target === 0x78 && r.sid === 0x31 && r.data[0] === 0x01);
             assert(startReq, 'Expected UDS 31 01 A1 22 17 XX sent via rotary scale adjustment');
             assert.deepStrictEqual(startReq.data, [0x01, 0xA1, 0x22, 0x17, 0x35], 'Expected 25.0 °C -> 53% (0x35)');
+        }));
+
+        // 2b. Live rotary edit-mode visual check (MGU22 IsEditMode dual-beam glow + moving thermal pointer halo)
+        results.push(await runScenario('02b_id7_scale_rotary_editing', stageDist, catalogFile, 'ice', async (hu, sig, tel) => {
+            clickCanvasTarget(hu, 'btn_rear_clima');
+            await waitForTarget(hu, 'rear_scale', 1500);
+            await hu.loopFn();
+
+            sendRotary(hu, 100, false, 0);
+            sendRotary(hu, 101, false, 0);
+            assert.strictEqual(hu.display.focusKey, 'tgt:rear_scale');
+            sendRotary(hu, 101, true, 0);
+            sendRotary(hu, 101, false, 0);
+            sendRotary(hu, 108, false, 0);
+            await sleep(80);
+            await hu.loopFn();
         }));
 
         // 3. MAX A/C (0% / 16.0 °C / 0x00) & Rotary Edit Active visual check

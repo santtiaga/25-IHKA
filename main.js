@@ -65,7 +65,7 @@ const SIGNAL_LABELS = {
 mgu.run({
     async start(ctx) {
         const { ui, log, signals } = ctx;
-        const appVersion = (ctx.spec && ctx.spec.version) || '0.3.0';
+        const appVersion = (ctx.spec && ctx.spec.version) || '0.3.2';
         const state = new ClimateState();
         let page = 0;
 
@@ -236,11 +236,12 @@ mgu.run({
 
             cv.roundRect(rt.boxX, rt.boxY, rt.boxW, rt.boxH, 8,
                 withAlpha(MGU22.SEMANTIC.sliderGrid, scaleActive ? 0.58 : 0.34));
-            cv.fillRect(rt.boxX + 16, rt.boxY, rt.boxW - 32, 1,
-                withAlpha(MGU22.SEMANTIC.drawerE2, scaleActive ? 0.24 : 0.10));
-            if (scaleRotaryEditing) {
-                cv.strokeRoundRect(rt.boxX, rt.boxY, rt.boxW, rt.boxH, 8, 1.5, withAlpha(t.sel, 0.88));
-            }
+            // Tapered native MGU22 specular top hairline (fx_buttonbarslider top highlight)
+            cv.rampRect(rt.boxX + 16, rt.boxY, rt.boxW - 32, 1.5, 0.75, [
+                withAlpha(MGU22.SEMANTIC.drawerE2, 0),
+                withAlpha(MGU22.SEMANTIC.drawerE2, scaleActive ? 0.28 : 0.11),
+                withAlpha(MGU22.SEMANTIC.drawerE2, 0)
+            ]);
 
             // Pointer position: setpoint when armed, current raw cabin temperature when inactive
             let displayFraction = 0.5;
@@ -254,7 +255,35 @@ mgu.run({
                 selectedIndex = Math.round(displayFraction * (TEMP_POSITIONS - 1));
             }
 
+            const markerX = left + totalWidth * displayFraction;
             const segHeight = 14;
+            const markerTop = y - 18;
+            const markerBottom = y - 5;
+
+            // Active rotary edit-mode feathered BMW MGU22 spotlight tracking the pointer (zero hard rings or box borders)
+            if (scaleActive && scaleRotaryEditing) {
+                const liveSeg = MGU22.segmentGradientColor(displayFraction, true, true);
+                const thermalHalo = [liveSeg[0], liveSeg[1], liveSeg[2], 255];
+                // Real decoded MGU22 feathered downward light cone (card_glow_top 160x16 -> 320x32 uniform 2x)
+                const coneW = 320, coneH = 32;
+                const coneX = Math.max(rt.boxX + 4, Math.min(rt.boxX + rt.boxW - coneW - 4, Math.round(markerX - coneW / 2)));
+                MGU22.drawSprite(cv, 'surfaces', 'card_glow_top', coneX, rt.boxY + 1, coneW, coneH, withAlpha(t.cursorA1, 0.44));
+                MGU22.drawSprite(cv, 'surfaces', 'card_glow_top', coneX, rt.boxY + 1, coneW, coneH, withAlpha(thermalHalo, 0.26));
+                // Smooth tapered thermal sheen directly beneath the active segment (zero hard edges)
+                const sheenW = 144;
+                const sx0 = Math.max(left, markerX - sheenW / 2);
+                const sx1 = Math.min(right, markerX + sheenW / 2);
+                if (sx1 > sx0 + 8) {
+                    cv.rampRect(sx0, y + segHeight + 2, sx1 - sx0, 6, 3, [
+                        withAlpha(t.cursorA1, 0),
+                        withAlpha(t.cursorA1, 0.42),
+                        withAlpha(t.cursorA0, 0.78),
+                        withAlpha(t.cursorA1, 0.42),
+                        withAlpha(t.cursorA1, 0)
+                    ]);
+                }
+            }
+
             const marks = temperatureTickPolygons({
                 left: left,
                 right: right,
@@ -271,12 +300,9 @@ mgu.run({
             }
             cv.fillRect(left, y + segHeight + 1, totalWidth, 1, withAlpha('#060a10', 0.72));
 
-            // Analytic anti-aliased OEM vector pointer (convex quad, zero jagged stair-stepping)
-            const markerX = left + totalWidth * displayFraction;
-            const markerTop = y - 18;
-            const markerBottom = y - 5;
+            // Analytic anti-aliased OEM vector pointer (solid convex quad, zero jagged stair-stepping)
             const pointerColor = scaleActive
-                ? (scaleRotaryEditing ? t.sel : t.cursorA0)
+                ? (scaleRotaryEditing ? '#ffffff' : t.cursorA0)
                 : withAlpha(MGU22.SEMANTIC.climateFrame4, 0.74);
             cv.quad([
                 [markerX - 13, markerTop],
@@ -295,6 +321,10 @@ mgu.run({
             if (scaleActive && cv && typeof cv.target === 'function') {
                 cv.target(rt.boxX, rt.boxY, rt.boxW, rt.boxH, toggleScaleRotaryEdit, 'rear_scale', 8, {
                     first: true,
+                    focusStyle: 'mgu22_glow',
+                    focusColors: { a0: t.cursorA0, a1: t.cursorA1, a2: t.cursorA2, edge: t.edgeE2 },
+                    anchorFrac: displayFraction,
+                    anchorPad: left - rt.boxX,
                     onStep: stepIhkaTemperatureRotary,
                     onExit: exitScaleRotaryEdit,
                     isEditing: () => scaleRotaryEditing
@@ -535,8 +565,8 @@ mgu.run({
             const badges = page === 1
                 ? [{ text: 'DEBUG', color: 'accent' }]
                 : (!eligible && ihkaUnit() ? [{ text: 'INELIGIBLE', color: 'warn' }] : []);
-            // Empty top page tabs: navigation stays exclusively on the left OEM SelectionBar;
-            // Settings remains accessible in the top header strip.
+            // Empty top page tabs and no Settings button: title-only top HMI strip;
+            // navigation stays exclusively on the left OEM SelectionBar.
             G.frame(cv, theme, [], -1, badges);
             await ui.image('MAIN_GFX', cv);
         }
@@ -885,8 +915,11 @@ mgu.run({
         startVehicleIdentification();
         initIhkaTransport();
 
-        // Full-screen ID7 mode uses zero bottom-bar buttons (all controls live on canvas)
-        if (typeof ctx.hideButton === 'function') ctx.hideButton('BTN_PAGE_PREV');
+        // Full-screen ID7 mode uses zero bottom-bar buttons and a clean title-only top header (no Settings)
+        if (typeof ctx.hideButton === 'function') {
+            ctx.hideButton('BTN_PAGE_PREV');
+            ctx.hideButton('BTN_SETTINGS');
+        }
 
         ui.onClick('BTN_PAGE', () => setPage(page + 1));
         ui.onClick('BTN_PAGE_PREV', () => setPage(page - 1));

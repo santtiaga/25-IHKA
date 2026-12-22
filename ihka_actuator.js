@@ -301,11 +301,13 @@ class IhkaActuator {
             ECU_IHKA, 0x31, data, 5000, acceptFn,
             { maxRetries: 0, callTimeoutMs: 8000, hardTimeoutMs: 12000 }
         );
+        let receivedAt = Date.now();
         let parsed = parseServiceRoutineReply(reply, subFunction, parseOpts);
         let sessionEscalated = false;
 
         this._recordAudit({
-            at: Date.now(),
+            at: receivedAt,
+            receivedAt: receivedAt,
             op: opName,
             txHex: txHex,
             rxHex: formatHexBytes(parsed.bytes) || 'TIMEOUT',
@@ -326,9 +328,11 @@ class IhkaActuator {
                     ECU_IHKA, 0x31, data, 5000, acceptFn,
                     { maxRetries: 0, callTimeoutMs: 8000, hardTimeoutMs: 12000 }
                 );
+                receivedAt = Date.now();
                 parsed = parseServiceRoutineReply(reply, subFunction, parseOpts);
                 this._recordAudit({
-                    at: Date.now(),
+                    at: receivedAt,
+                    receivedAt: receivedAt,
                     op: opName + '_EXT',
                     txHex: txHex,
                     rxHex: formatHexBytes(parsed.bytes) || 'TIMEOUT',
@@ -343,6 +347,7 @@ class IhkaActuator {
         return Object.assign({}, parsed, {
             txHex: txHex,
             rxHex: formatHexBytes(parsed.bytes),
+            receivedAt: receivedAt,
             sessionEscalated: sessionEscalated
         });
     }

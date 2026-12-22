@@ -554,7 +554,7 @@ mgu.run({
             // Bottom UDS service programme actions + live TX/RX audit trail (y = 346..448)
             MGU22.drawDrawerCard(cv, t, 284, 346, 1264, 102, { alpha: 0.78 });
             MGU22.drawSectionLabel(cv, t, 304, 366, 'UDS service programme (31 01 start · 31 02 stop/auto · 31 03 result)');
-            const liveMsg = ihkaBusy ? 'Awaiting positive ECU response…' : (ihkaLockReason || ihkaLastResult);
+            const liveMsg = ihkaBusy ? 'Sending UDS command…' : (ihkaLockReason || ihkaLastResult);
             const headline = (ihkaBusy || snap.overrideActive)
                 ? ('TX 31 01 A1 22 17 ' + hexByte + '  ·  ' + liveMsg)
                 : liveMsg;
@@ -563,15 +563,20 @@ mgu.run({
 
             const latest = snap.auditLog && snap.auditLog[0];
             const line1 = latest
-                ? (latest.op + ': ' + latest.txHex + ' -> ' + latest.rxHex + ' (' + latest.status + ', ' + latest.elapsedMs + ' ms)')
+                ? (latest.op + ': TX ' + latest.txHex + ' -> RX ' + latest.rxHex +
+                    ' · ' + latest.status + ' · ' + latest.elapsedMs + ' ms')
                 : 'Audit: IHKA4 service programme ready (no 0x31 writes sent yet)';
-            cv.text(line1.length > 82 ? line1.slice(0, 79) + '…' : line1, 304, 414, 13, t.text);
+            cv.text(line1.length > 94 ? line1.slice(0, 91) + '…' : line1, 304, 414, 13, t.text);
 
-            const line2 = snap.lastResultRecord
-                ? ('31 03 raw record: ' + snap.lastResultRecord.hex + '  (full: ' + snap.lastResultRecord.fullHex + ')')
+            const rxDate = latest ? new Date(latest.receivedAt || latest.at) : null;
+            const rxTime = rxDate
+                ? (rxDate.toLocaleTimeString() + '.' + String(rxDate.getMilliseconds()).padStart(3, '0'))
+                : '';
+            const line2 = latest
+                ? ('RX received ' + rxTime + ' · raw: ' + (latest.rxHex || 'TIMEOUT'))
                 : 'Signal chain: B58 -> BDC_BODY3 (0x40) -> IK_CAN -> IHKA4 (0x78) -> LIN #15';
-            cv.text(line2.length > 82 ? line2.slice(0, 79) + '…' : line2, 304, 434, 13,
-                snap.lastResultRecord ? t.textFocused : t.dim);
+            cv.text(line2.length > 94 ? line2.slice(0, 91) + '…' : line2, 304, 434, 13,
+                latest && latest.rxHex && latest.rxHex !== 'TIMEOUT' ? t.textFocused : t.dim);
 
             if (cv.own && typeof G.button === 'function') {
                 const bx1 = 964, bx2 = 1252, bw = 276, bh = 36;
@@ -907,18 +912,20 @@ mgu.run({
                         (result.sessionEscalated ? ' (ext sess)' : '');
                     if (isSyncReferencePosition(target.percent)) ihkaOrdinaryAccepted = true;
                 } else {
-                    ihkaLocked = true;
-                    ihkaLockReason = result.status === 'rejected'
-                        ? 'IHKA4 rejected · NRC 0x' + result.nrc.toString(16).padStart(2, '0').toUpperCase() +
-                          ' (' + nrcLabel(result.nrc) + ')'
-                        : 'No positive IHKA4 response · press Recover';
-                    ihkaLastResult = ihkaLockReason;
+                    // A missing/unexpected positive reply is telemetry, not a control lockout.
+                    // Keep the slider available so the driver can issue the next setpoint.
+                    ihkaLocked = false;
+                    ihkaLockReason = '';
+                    ihkaLastResult = result.status === 'rejected'
+                        ? 'NRC 0x' + result.nrc.toString(16).padStart(2, '0').toUpperCase() +
+                          ' (' + nrcLabel(result.nrc) + ') · next command remains available'
+                        : 'No positive response (' + result.status + ') · next command remains available';
                 }
                 log.info('IHKA4 damper target ' + target.temperatureC + ' °C (' + target.percent + '%): ' + JSON.stringify(result));
             } catch (error) {
-                ihkaLocked = true;
-                ihkaLockReason = 'Request failed · press Recover';
-                ihkaLastResult = ihkaLockReason + ': ' + String(error && error.message || error);
+                ihkaLocked = false;
+                ihkaLockReason = '';
+                ihkaLastResult = 'Request failed (control remains available): ' + String(error && error.message || error);
                 log.warn('IHKA4 damper target: ' + ihkaLastResult);
             } finally {
                 ihkaBusy = false;
@@ -956,20 +963,20 @@ mgu.run({
                     ihkaLastResult = (position === 'SYNC' ? 'SYNC accepted · RX ' : 'Accepted · RX ') +
                         formatHexBytes(result.bytes);
                 } else if (result.status === 'rejected') {
-                    ihkaLocked = true;
-                    ihkaLockReason = 'IHKA4 rejected · NRC 0x' + result.nrc.toString(16).padStart(2, '0').toUpperCase() +
-                        ' (' + nrcLabel(result.nrc) + ')';
-                    ihkaLastResult = ihkaLockReason;
+                    ihkaLocked = false;
+                    ihkaLockReason = '';
+                    ihkaLastResult = 'NRC 0x' + result.nrc.toString(16).padStart(2, '0').toUpperCase() +
+                        ' (' + nrcLabel(result.nrc) + ') · next command remains available';
                 } else {
-                    ihkaLocked = true;
-                    ihkaLockReason = 'No positive IHKA4 response · press Recover';
-                    ihkaLastResult = 'No valid ECU response · ' + result.status;
+                    ihkaLocked = false;
+                    ihkaLockReason = '';
+                    ihkaLastResult = 'No positive response (' + result.status + ') · next command remains available';
                 }
                 log.info('IHKA4 RoutineControl result: ' + JSON.stringify(result));
             } catch (error) {
-                ihkaLocked = true;
-                ihkaLockReason = 'Request failed · press Recover';
-                ihkaLastResult = 'Request failed: ' + String(error && error.message || error);
+                ihkaLocked = false;
+                ihkaLockReason = '';
+                ihkaLastResult = 'Request failed (control remains available): ' + String(error && error.message || error);
                 log.warn('IHKA4 RoutineControl: ' + ihkaLastResult);
             } finally {
                 ihkaBusy = false;

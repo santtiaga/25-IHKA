@@ -65,7 +65,7 @@ const LAYOUT = {
     H: 520,
     rail: { x: 20, y: 44, w: 220, h: 464, itemX: 28, itemW: 204, itemH: 60, itemGap: 8, topPad: 28 },
     panel: { x: 256, y: 44, w: 1320, h: 464, headerH: 60, footerY: 458, footerH: 50, padX: 28 },
-    rearTrack: { left: 360, right: 1064, y: 228 },
+    rearTrack: { left: 348, right: 1484, y: 248, boxX: 316, boxY: 212, boxW: 1200, boxH: 86 },
     ihkaTrack: { left: 324, right: 1140, y: 250 }
 };
 
@@ -307,18 +307,24 @@ function drawIcon(cv, name, cx, cy, size, color) {
  */
 function drawStageBackground(cv, t) {
     const W = LAYOUT.W, H = LAYOUT.H;
-    // Vertical atmospheric gradient (B1 deep top -> subtle B2 horizon glow)
+    // Vertical atmospheric gradient (B1 deep top -> subtle B2 horizon glow -> smooth fade back to B1 at bottom edge)
     cv.gradientRect(0, 0, W, H, [
         [0, t.stageB1],
-        [0.48, t.stageB1],
-        [0.86, withAlpha(t.stageB2, 0.72)],
-        [1, t.stageB2]
+        [0.46, t.stageB1],
+        [0.84, withAlpha(t.stageB2, 0.72)],
+        [0.94, withAlpha(t.stageB2, 0.56)],
+        [1, t.stageB1]
     ]);
     // Real decoded tex_floorspot2_bitmap (mirrored half-width ambient glow, scale = 5.0)
     drawSprite(cv, 'surfaces', 'stage_glow', 0, 0, W, H, withAlpha(t.stageB5, 0.62));
     // Real decoded tex_floorspot_bitmap (Player/List floor spotlight, scale = 5.0)
     drawSprite(cv, 'surfaces', 'stage_spot_a', 0, 0, W, H, withAlpha(t.stageB3, 0.48));
     drawSprite(cv, 'surfaces', 'stage_spot_b', 0, 0, W, H, withAlpha(t.stageB6, 0.55));
+    // Soft bottom vignette into stageB1 so bar-less full-screen placement stays seamless
+    cv.gradientRect(0, H - 28, W, 28, [
+        [0, withAlpha(t.stageB1, 0)],
+        [1, t.stageB1]
+    ]);
 }
 
 /**
@@ -444,7 +450,7 @@ function drawPanelBasicSurface(cv, t, title, headerIcon) {
  * cached in a GPU FBO layer via G.layer() when running on the kit Recorder!
  */
 function drawMgu22Shell(cv, t, title, headerIcon) {
-    const key = ['mgu22_shell_v1', t.key, title || '', headerIcon || ''].join('|');
+    const key = ['mgu22_shell_v2', t.key, title || '', headerIcon || ''].join('|');
     if (cv && cv.recording && gaugesMod && typeof gaugesMod.layer === 'function') {
         const L = gaugesMod.layer(key, LAYOUT.W, LAYOUT.H, (lc) => {
             drawStageBackground(lc, t);
@@ -508,20 +514,94 @@ function drawDrawerCard(cv, t, x, y, w, h, opts) {
     cv.fillRect(x + 12, y, w - 24, 1, withAlpha(SEMANTIC.drawerE2, o.highlight ? 0.55 : 0.28));
 }
 
+const THERMAL_STOPS = [
+    [0.00, [42, 136, 243]],   // #2a88f3 Text_Climate_Cold
+    [0.28, [79, 195, 247]],   // #4fc3f7 cool glacier cyan
+    [0.50, [216, 228, 240]],  // #d8e4f0 crisp neutral silver
+    [0.72, [255, 139, 61]],   // #ff8b3d warm amber
+    [1.00, [255, 48, 49]]     // #ff3031 Text_Climate_Hot
+];
+
+/**
+ * Interpolate cold->neutral->hot RGBA color directly for each upper 45-degree
+ * parallelogram segment. Active state uses vivid OEM thermal saturation;
+ * inactive (standby/disarmed) state dims cleanly over the dark slider track.
+ */
+function segmentGradientColor(fraction, active, selected) {
+    const f = Math.max(0, Math.min(1, Number(fraction) || 0));
+    let a = THERMAL_STOPS[0];
+    let b = THERMAL_STOPS[THERMAL_STOPS.length - 1];
+    for (let i = 0; i < THERMAL_STOPS.length - 1; i++) {
+        if (f >= THERMAL_STOPS[i][0] && f <= THERMAL_STOPS[i + 1][0]) {
+            a = THERMAL_STOPS[i];
+            b = THERMAL_STOPS[i + 1];
+            break;
+        }
+    }
+    const span = b[0] - a[0] || 1;
+    const u = Math.max(0, Math.min(1, (f - a[0]) / span));
+    let r = Math.round(a[1][0] + (b[1][0] - a[1][0]) * u);
+    let g = Math.round(a[1][1] + (b[1][1] - a[1][1]) * u);
+    let bl = Math.round(a[1][2] + (b[1][2] - a[1][2]) * u);
+    if (!active) {
+        // Muted standby appearance while ARM IHKA is off
+        r = Math.round(r * 0.42 + 40 * 0.58);
+        g = Math.round(g * 0.42 + 51 * 0.58);
+        bl = Math.round(bl * 0.42 + 66 * 0.58);
+        return [r, g, bl, 118];
+    }
+    if (selected) {
+        r = Math.round(r + (255 - r) * 0.38);
+        g = Math.round(g + (255 - g) * 0.38);
+        bl = Math.round(bl + (255 - bl) * 0.38);
+        return [r, g, bl, 255];
+    }
+    return [r, g, bl, 240];
+}
+
 /**
  * OEM Climate drawer trapezoid chrome pill using real decoded
- * climatecontrol_button_selected.png (162x58 -> drawn at 162x58 scale = 1.0).
+ * climatecontrol_button_selected.png (162x58 native mask, uniformly scaled by opts.scale).
+ * Supports interactive touch + iDrive rotary targeting via opts.{onClick, key, disabled, scale, targetOpts}.
  */
-function drawClimateChromeTile(cv, t, x, y, iconName, label, value, active, accentColor) {
-    const w = 162, h = 58;
-    const tint = active ? (accentColor || t.accent) : SEMANTIC.drawerE4;
-    drawSprite(cv, 'surfaces', 'climate_btn_body', x, y, w, h, withAlpha(tint, active ? 0.68 : 0.44));
-    drawSprite(cv, 'surfaces', 'climate_btn_rim', x, y, w, h, withAlpha(active ? t.cursorA0 : SEMANTIC.drawerE2, active ? 0.96 : 0.65));
+function drawClimateChromeTile(cv, t, x, y, iconName, label, value, active, accentColor, opts) {
+    const o = opts || {};
+    const scale = o.scale || 1;
+    const disabled = !!o.disabled;
+    const w = Math.round(162 * scale);
+    const h = Math.round(58 * scale);
+    const tint = disabled ? SEMANTIC.drawerB2 : (active ? (accentColor || t.accent) : SEMANTIC.drawerE4);
+    const bodyAlpha = disabled ? 0.24 : (active ? 0.76 : 0.44);
+    const rimColor = disabled ? SEMANTIC.drawerE1 : (active ? t.cursorA0 : SEMANTIC.drawerE2);
+    const rimAlpha = disabled ? 0.30 : (active ? 0.98 : 0.68);
+    drawSprite(cv, 'surfaces', 'climate_btn_body', x, y, w, h, withAlpha(tint, bodyAlpha));
+    drawSprite(cv, 'surfaces', 'climate_btn_rim', x, y, w, h, withAlpha(rimColor, rimAlpha));
+
+    const iconCx = x + Math.round(44 * scale);
+    const iconCy = y + Math.round(31 * scale);
+    const iconSz = Math.round(24 * scale);
+    const iconCol = disabled ? withAlpha(t.off, 0.72) : (active ? t.text : SEMANTIC.climateSmall);
     if (iconName) {
-        drawIcon(cv, iconName, x + 46, y + 33, 28, active ? t.text : SEMANTIC.climateSmall);
+        drawIcon(cv, iconName, iconCx, iconCy, iconSz, iconCol);
     }
-    cv.text(String(label).toUpperCase(), x + 66, y + 27, 11, active ? t.textFocused : t.dim, { font: 'bold', spacing: 0.5 });
-    cv.text(String(value), x + 66, y + 46, 14, active ? t.text : SEMANTIC.climateSmall, { font: active ? 'bold' : 'label' });
+
+    const tx = x + Math.round(62 * scale);
+    const titleSize = scale > 1.2 ? 16 : 11;
+    const subSize = scale > 1.2 ? 13 : 14;
+    const titleY = y + Math.round(27 * scale);
+    const subY = y + Math.round(44 * scale);
+    const titleCol = disabled ? t.off : (active ? t.text : t.textFocused);
+    const subCol = disabled ? withAlpha(t.off, 0.8) : (active ? t.cursorA0 : SEMANTIC.climateSmall);
+    cv.text(String(label).toUpperCase(), tx, titleY, titleSize, titleCol, { font: 'bold', spacing: 0.5 });
+    if (value !== null && value !== undefined && String(value) !== '') {
+        cv.text(String(value), tx, subY, subSize, subCol, { font: active ? 'bold' : 'label' });
+    }
+
+    if (!disabled && typeof o.onClick === 'function' && cv && typeof cv.target === 'function') {
+        const padX = Math.round(8 * scale);
+        const padY = Math.round(3 * scale);
+        cv.target(x + padX, y + padY, w - padX * 2, h - padY * 2, o.onClick, o.key || label, 12, o.targetOpts || null);
+    }
 }
 
 function drawSectionLabel(cv, t, x, y, label) {
@@ -581,6 +661,7 @@ module.exports = {
     OEM_MODES: OEM_MODES,
     THEME_ALIASES: THEME_ALIASES,
     resolveTheme: resolveTheme,
+    segmentGradientColor: segmentGradientColor,
     drawSprite: drawSprite,
     drawIcon: drawIcon,
     drawStageBackground: drawStageBackground,

@@ -3,26 +3,23 @@
 /**
  * 2.5 Zone Climate
  *
- * BMW ID7 (1920x720, mgu-render/1) climate monitor and rear stratification
- * damper service-programme controller with authentic BMW MGU22 (iDrive 8)
- * visual resources (StageBackground, PanelBasic, SelectionBar, climate button
- * chrome, OEM colorregistry_*.pbc My Modes palettes, and AssetDB icons).
+ * BMW ID7 (1920x720, mgu-render/1) single-tab rear climate controller with
+ * authentic BMW MGU22 (iDrive 8) visual resources and a temporary pre-release
+ * Debug tab for vehicle / SOME/IP / UDS diagnostics.
  *
  * Startup performs strictly read-only UDS ECU discovery (22 F1 50 -> SGBD
  * index resolution including 78 0F2830 -> IHKA_G05) and VIN reads (22 F1 90).
- * Rear stratification damper actuation uses the manually armed IHKA4 (0x78)
- * UDS RoutineControl 0x31 service programme (RID A122 / selector 0x17:
- * 31 01 Start, 31 02 Stop/Auto release, 31 03 RequestResults, 10 03/01 session
- * handling on session NRC, and optional 3E 00 TesterPresent keep-alive).
- * No SOME/IP climate-control writes are made.
+ * No UDS 0x31 damper writes occur until the user activates REAR CLIMA (ARM IHKA).
+ * Rear stratification damper actuation uses IHKA4 (0x78) UDS RoutineControl 0x31
+ * (RID A122 / selector 0x17: 31 01 Start 0..70% or 0x64 SYNC/100%, 31 02 Stop/Auto,
+ * 31 03 RequestResults, 10 03/01 session escalation/restore, 3E 00 keep-alive).
  *
- * The MGU App Kit runtime is supplied by the pinned upstream build workflow:
- * kit/runtime/* is packaged as ./kit/* by its build.py.
+ * Strict Node.js 8 syntax.
  */
 const mgu = require('./kit/mgu');
 const G = require('./kit/gauges');
 const { withAlpha } = require('./kit/canvas');
-const { ClimateState } = require('./climate_state');
+const { ClimateState, parseCabinTemperatureC } = require('./climate_state');
 const { ReadOnlyDiag } = require('./kit/readonly-diag');
 const { Diag } = require('./kit/diag');
 const {
@@ -42,15 +39,17 @@ const { grabCatalog, DEFAULT_SOURCE } = require('./catalog_grabber');
 const { temperatureTickPolygons } = require('./climate_scale_geometry');
 const MGU22 = require('./mgu22_theme');
 
-const W = MGU22.LAYOUT.W, H = MGU22.LAYOUT.H;
-const PAGES = ['Climate', 'IHKA status', 'System', 'Catalog', 'SOME/IP explorer', 'IHKA service'];
+const W = MGU22.LAYOUT.W;
+const H = MGU22.LAYOUT.H;
+const TEMP_MIN = 16;
+const TEMP_MAX = 28;
+const TEMP_STEP = 0.5;
+const TEMP_POSITIONS = Math.round((TEMP_MAX - TEMP_MIN) / TEMP_STEP) + 1; // 25 segments
+
+const PAGES = ['Climate', 'Debug'];
 const PAGE_ITEMS = [
     { label: 'Climate', shortLabel: 'Climate', icon: 'rear_seat' },
-    { label: 'IHKA status', shortLabel: 'IHKA status', icon: 'vehicle_status' },
-    { label: 'System', shortLabel: 'System', icon: 'info' },
-    { label: 'Catalog', shortLabel: 'Catalog', icon: 'download' },
-    { label: 'SOME/IP explorer', shortLabel: 'SOME/IP', icon: 'list_devices' },
-    { label: 'IHKA service', shortLabel: 'IHKA svc', icon: 'wrench' }
+    { label: 'Debug', shortLabel: 'Debug', icon: 'wrench' }
 ];
 const SIGNALS = {
     master: 'de.bmw.infotainment.climate.climatemaster.ClimateMaster',
@@ -62,17 +61,14 @@ const SIGNAL_LABELS = {
     climate: 'Climate',
     climate2: 'Climate2'
 };
-const SIGNAL_ICONS = {
-    master: 'fan',
-    climate: 'seat_heat',
-    climate2: 'ac'
-};
 
 mgu.run({
     async start(ctx) {
         const { ui, log, signals } = ctx;
+        const appVersion = (ctx.spec && ctx.spec.version) || '0.3.0';
         const state = new ClimateState();
         let page = 0;
+
         const signalStates = { master: 'waiting', climate: 'waiting', climate2: 'waiting' };
         const signalErrors = Object.create(null);
         let catalogResult = null;
@@ -80,19 +76,21 @@ mgu.run({
         let catalogAnalysis = null;
         let vehicleProfile = createInitialProfile();
         let vehicleScanStarted = false;
+
         const ihkaActuator = new IhkaActuator(signals, log, Diag);
         let ihkaTransportStatus = 'initializing';
         let ihkaKeepAliveTouched = false;
-        let ihkaSyncArmed = false;
+        let ihkaArmed = false;                  // REAR CLIMA (ARM IHKA takeover)
         let ihkaBusy = false;
         let ihkaLastResult = 'Discovering IHKA4 (0x78) via 22 F1 50…';
-        let ihkaOrdinaryPositionSent = false;
-        let ihkaTemperatureC = 22;
-        let ihkaLocked = false;
-        let ihkaLockReason = '';
+        let ihkaOrdinaryPositionSent = false;   // Reference 0/35/70% command dispatched (ACK not required)
+        let ihkaCommandSentThisArm = false;     // Whether any 31 01 write happened in current armed session
+        let ihkaSyncSelected = false;           // True when SYNC (100% / 0x64) is the active selection
+        let ihkaLastTargetPercent = null;       // Last requested damper target (0..70 or 100)
+        let ihkaTemperatureC = 22.0;
         let ihkaTouching = false;
-        let ihkaTouchPage = -1;
         let ihkaDebounce = null;
+        let scaleRotaryEditing = false;
 
         const watch = (key, iface, handlers) => {
             if (!signals || typeof signals.watch !== 'function') {
@@ -100,7 +98,6 @@ mgu.run({
                 signalErrors[key] = 'SOME/IP signal API unavailable';
                 return;
             }
-
             const wrapped = Object.create(null);
             Object.keys(handlers).forEach((field) => {
                 wrapped[field] = (value) => {
@@ -108,9 +105,6 @@ mgu.run({
                     handlers[field](value);
                 };
             });
-
-            // The kit's watch() resolves with { error, available, ... } on
-            // setup failures; it does not necessarily reject its promise.
             Promise.resolve(signals.watch(iface, '1', wrapped, log)).then((sub) => {
                 if (sub && sub.error) {
                     signalStates[key] = 'error';
@@ -152,24 +146,12 @@ mgu.run({
             return MGU22.resolveTheme(settingKey, ctx.theme ? ctx.theme() : null);
         }
 
-        function isEnabledStatus(value) {
-            const normalized = String(value).trim().replace(/^["']|["']$/g, '').toUpperCase();
-            return normalized === 'ON' || normalized === 'ACTIVE' ||
-                normalized === 'TRUE' || normalized === '1';
+        function currentFocusKey() {
+            return typeof ctx.focusKey === 'function' ? ctx.focusKey() : null;
         }
 
-        function isActiveTelemetry(value) {
-            if (isEnabledStatus(value)) return true;
-            const normalized = String(value).trim().replace(/^["']|["']$/g, '').toUpperCase();
-            if (/^STAGE_[1-9]/.test(normalized)) return true;
-            const n = Number(normalized);
-            return isFinite(n) && n > 0;
-        }
-
-        function isDisabledStatus(value) {
-            const normalized = String(value).trim().replace(/^["']|["']$/g, '').toUpperCase();
-            return normalized === 'OFF' || normalized === 'INACTIVE' ||
-                normalized === 'FALSE' || normalized === '0';
+        function setFocusTarget(key) {
+            if (typeof ctx.focusTarget === 'function') ctx.focusTarget(key);
         }
 
         function entryByKey(key) {
@@ -180,30 +162,28 @@ mgu.run({
             return null;
         }
 
-        function shortValue(entry, fallback) {
-            if (!entry || !entry.value) return fallback || 'WAIT';
-            const v = String(entry.value).trim();
-            return v.length > 9 ? v.slice(0, 8) + '…' : v;
+        function cabinTemperatureC() {
+            return parseCabinTemperatureC(state.rawValue('cabinTemperature'));
+        }
+
+        function cabinTemperatureDisplay() {
+            const num = cabinTemperatureC();
+            if (num !== null) return num.toFixed(1) + ' °C';
+            const entry = entryByKey('cabinTemperature');
+            if (entry && entry.value && entry.value !== '—') {
+                const s = String(entry.value).trim();
+                return s.length > 14 ? s.slice(0, 12) + '…' : s;
+            }
+            return '--.- °C';
+        }
+
+        function snapTempC(tempC) {
+            const clamped = Math.max(TEMP_MIN, Math.min(TEMP_MAX, tempC));
+            return Math.round(clamped / TEMP_STEP) * TEMP_STEP;
         }
 
         function ihkaUnit() {
             return (vehicleProfile.units || []).find((item) => Number(item.address) === ECU_IHKA) || null;
-        }
-
-        function isDamperReady() {
-            return isEligibleIhka(vehicleProfile) && !ihkaLocked;
-        }
-
-        function damperStatePillInfo(snap) {
-            if (ihkaBusy) return { text: 'SENDING UDS…', status: 'warning' };
-            if (ihkaLocked) return { text: 'LOCKED · RECOVER', status: 'error' };
-            if (snap.lastRequestedPosition === 'SYNC') return { text: 'SYNC 0x64', status: 'available' };
-            if (snap.overrideActive && typeof snap.lastRequestedPosition === 'number') {
-                return { text: 'HOLD · ' + snap.lastRequestedPosition + '%', status: 'available' };
-            }
-            if (isEligibleIhka(vehicleProfile)) return { text: 'IHKA4 READY', status: 'available' };
-            if (ihkaUnit()) return { text: 'ECU INELIGIBLE', status: 'warning' };
-            return { text: 'DISCOVERING…', status: 'waiting' };
         }
 
         function formatUnitSgbd(unit) {
@@ -214,519 +194,391 @@ mgu.run({
             return unit.sgbd || unit.sgbdIndex || 'unknown';
         }
 
-        function drawRear(cv, t) {
+        function formatTimeMs(ts) {
+            if (!ts) return '';
+            const d = new Date(ts);
+            const pad = (n, w) => String(n).padStart(w || 2, '0');
+            return pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds()) + '.' + pad(d.getMilliseconds(), 3);
+        }
+
+        function climateStatusPill(snap, eligible, mapped) {
+            if (ihkaBusy) return { text: 'APPLYING…', status: 'warning', icon: 'wrench' };
+            if (!eligible) {
+                return ihkaUnit()
+                    ? { text: 'ECU INELIGIBLE', status: 'warning', icon: 'lock' }
+                    : { text: 'SCANNING ECU…', status: 'waiting', icon: 'lock' };
+            }
+            if (!ihkaArmed) return { text: 'AUTO · STANDBY', status: 'waiting', icon: 'lock' };
+            if (ihkaSyncSelected) return { text: 'SYNC · 100%', status: 'accent', icon: 'sync' };
+            if (ihkaLastTargetPercent === 0 || (snap.overrideActive && snap.lastRequestedPosition === 0)) {
+                return { text: 'MAX A/C · 0%', status: 'accent', icon: 'ac' };
+            }
+            if (ihkaLastTargetPercent === 70 || (snap.overrideActive && snap.lastRequestedPosition === 70)) {
+                return { text: 'MAX HEAT · 70%', status: 'error', icon: 'temp' };
+            }
+            if (snap.overrideActive && typeof snap.lastRequestedPosition === 'number') {
+                return { text: 'HOLD · ' + snap.lastRequestedPosition + '%', status: 'available', icon: 'wrench' };
+            }
+            return { text: 'REAR CLIMA · ' + mapped.percent + '%', status: 'available', icon: 'rear_seat' };
+        }
+
+        function drawClimateMain(cv, t) {
             MGU22.drawMgu22Shell(cv, t, 'Climate · Rear zone', 'rear_seat');
             const snap = ihkaActuator.getSnapshot();
             const unit = ihkaUnit();
             const eligible = isEligibleIhka(vehicleProfile);
-            const liveReady = eligible && !ihkaLocked;
+            const scaleActive = ihkaArmed && eligible;
             const mapped = temperatureToPosition(ihkaTemperatureC);
-            const hexByte = mapped.byte.toString(16).padStart(2, '0').toUpperCase();
-            const pill = damperStatePillInfo(snap);
+            const rawCabinNum = cabinTemperatureC();
+            const pill = climateStatusPill(snap, eligible, mapped);
 
-            // Left primary OEM Climate Drawer surface
-            const cardX = 284, cardY = 118, cardW = 856, cardH = 326;
+            // Single full-width OEM Climate Drawer Card (x=284..1548, y=118..444)
+            const cardX = 284, cardY = 118, cardW = 1264, cardH = 326;
             MGU22.drawDrawerCard(cv, t, cardX, cardY, cardW, cardH, {
                 glow: true,
-                highlight: liveReady || snap.overrideActive
+                highlight: scaleActive || snap.overrideActive
             });
 
-            MGU22.drawSectionLabel(cv, t, cardX + 24, cardY + 24, 'Rear stratification damper · IHKA4 0x78');
-            cv.text(
-                eligible
-                    ? 'Rear climate control · 16.0–28.0 °C (0–70% flap)'
-                    : unit
-                        ? 'Rear damper blocked · requires IHKA_G05 (0F2830)'
-                        : 'Rear stratification damper · discovering IHKA4 (0x78)…',
-                cardX + 24, cardY + 52, 20, t.text, { font: 'bold' }
-            );
-            MGU22.drawStatusPill(cv, t, cardX + cardW - 208, cardY + 18, 184, pill.text, pill.status,
-                liveReady || snap.overrideActive ? 'wrench' : 'lock');
+            // Top row: Big Temperature Readout (replaces old "Rear climate control..." title!)
+            // When ARM IHKA (REAR CLIMA) is inactive -> displays raw cabin temperature.
+            // When ARM IHKA (REAR CLIMA) is active   -> displays scale setpoint temperature.
+            const contextLabel = scaleActive
+                ? (ihkaSyncSelected ? 'REAR CLIMATE · SYNC 100% (0x64)' : 'REAR CLIMATE · SETPOINT')
+                : 'RAW CABIN TEMPERATURE · STANDBY';
+            MGU22.drawSectionLabel(cv, t, cardX + 32, cardY + 24, contextLabel);
 
-            // Recessed OEM ID8_2_Content_Climate_Slider_Grid band
+            const bigTempText = scaleActive
+                ? (ihkaTemperatureC.toFixed(1) + ' °C')
+                : cabinTemperatureDisplay();
+            cv.text(bigTempText, cardX + 32, cardY + 76, 50,
+                scaleActive ? t.text : withAlpha(t.text, 0.84), { font: 'bold' });
+
+            const tempSubX = cardX + 272;
+            if (scaleActive) {
+                const detailText = ihkaSyncSelected
+                    ? 'Damper 100% (SYNC · 0x64)'
+                    : ('Damper ' + mapped.percent + '%');
+                const detailCol = ihkaSyncSelected ? t.accent
+                    : mapped.percent === 0 ? t.cold
+                    : mapped.percent === 70 ? t.hot
+                    : t.textFocused;
+                cv.text(detailText, tempSubX, cardY + 62, 20, detailCol, { font: 'bold' });
+                const subNote = ihkaBusy
+                    ? 'Sending UDS command to IHKA4…'
+                    : (scaleRotaryEditing ? 'Rotary adjust active · turn knob to change' : 'Active rear control · drag scale or use iDrive');
+                cv.text(subNote, tempSubX, cardY + 82, 14, scaleRotaryEditing ? t.sel : t.dim);
+            } else {
+                const subTitle = eligible
+                    ? 'Scale inactive · Automatic IHKA4 / B58 mode'
+                    : unit
+                        ? 'Blocked · Requires IHKA_G05 (0F2830) at 0x78'
+                        : 'Discovering IHKA4 (0x78) via read-only 22 F1 50…';
+                cv.text(subTitle, tempSubX, cardY + 62, 18, eligible ? t.dim : t.warn, { font: 'bold' });
+                cv.text(eligible ? 'Press REAR CLIMA below to activate control' : 'Read-only monitoring active',
+                    tempSubX, cardY + 82, 14, withAlpha(t.dim, 0.85));
+            }
+
+            MGU22.drawStatusPill(cv, t, cardX + cardW - 266, cardY + 24, 234, pill.text, pill.status, pill.icon);
+
+            // Middle row: Segmented 45-degree parallelogram temperature scale
+            // - NO "-" or "+" icons/caps at ends
+            // - NO lower gradient bar
+            // - Cold -> Neutral -> Hot gradient applied directly onto the upper 25 segments
+            // - FIRST selectable element in iDrive rotary focus ring when active!
             const rt = MGU22.LAYOUT.rearTrack;
             const left = rt.left, right = rt.right, y = rt.y;
             const totalWidth = right - left;
-            cv.roundRect(left - 56, y - 34, totalWidth + 112, 86, 8, withAlpha(MGU22.SEMANTIC.sliderGrid, 0.84));
-            cv.strokeRoundRect(left - 56, y - 34, totalWidth + 112, 86, 8, 1,
-                withAlpha(liveReady ? t.edgeE7 : MGU22.SEMANTIC.drawerE1, liveReady ? 0.82 : 0.6));
+            const scaleFocused = currentFocusKey() === 'tgt:rear_scale';
 
-            // Flanking OEM cold/hot icons + caps (Text_Climate_Cold #2a88f3 / Text_Climate_Hot #ff3031)
-            MGU22.drawIcon(cv, 'minus', left - 36, y + 2, 28, t.cold);
-            MGU22.drawIcon(cv, 'plus', right + 36, y + 2, 28, t.hot);
-            cv.fillRect(left - 20, y - 1, 18, 6, t.cold);
-            cv.fillRect(right + 2, y - 1, 18, 6, t.hot);
+            cv.roundRect(rt.boxX, rt.boxY, rt.boxW, rt.boxH, 10,
+                withAlpha(MGU22.SEMANTIC.sliderGrid, scaleActive ? 0.88 : 0.56));
+            cv.strokeRoundRect(rt.boxX, rt.boxY, rt.boxW, rt.boxH, 10, scaleRotaryEditing ? 2 : 1,
+                scaleRotaryEditing ? t.sel
+                    : withAlpha(scaleActive ? t.edgeE7 : MGU22.SEMANTIC.drawerE1, scaleActive ? 0.82 : 0.45));
 
-            // Subtle OEM climate_bar_base-style cold->neutral->hot ramp beneath the ticks
-            cv.rampRect(left, y + 8, totalWidth, 4, 2, [
-                withAlpha(t.cold, 0.78),
-                withAlpha(t.edgeE7, 0.32),
-                withAlpha(t.hot, 0.78)
-            ]);
+            // Pointer position:
+            // - Armed: setpoint on 16.0..28.0 °C
+            // - Disarmed: current raw cabin temperature (clamped to 16.0..28.0 °C)
+            let displayFraction = 0.5;
+            let selectedIndex = -1;
+            if (scaleActive) {
+                selectedIndex = Math.round((ihkaTemperatureC - TEMP_MIN) / TEMP_STEP);
+                displayFraction = selectedIndex / (TEMP_POSITIONS - 1);
+            } else if (rawCabinNum !== null) {
+                const clampedCabin = Math.max(TEMP_MIN, Math.min(TEMP_MAX, rawCabinNum));
+                displayFraction = (clampedCabin - TEMP_MIN) / (TEMP_MAX - TEMP_MIN);
+                selectedIndex = Math.round(displayFraction * (TEMP_POSITIONS - 1));
+            }
 
-            // Keep the verified OEM 45-degree parallelogram temperature tick geometry untouched.
-            const TEMP_MIN = 16, TEMP_MAX = 28, TEMP_STEP = 0.5;
-            const positions = Math.round((TEMP_MAX - TEMP_MIN) / TEMP_STEP) + 1;
-            const selectedIndex = Math.round((ihkaTemperatureC - TEMP_MIN) / TEMP_STEP);
+            const segHeight = 12;
             const marks = temperatureTickPolygons({
-                left: left, right: right, top: y, count: positions, gap: 1, height: 3, skew: 3
+                left: left,
+                right: right,
+                top: y,
+                count: TEMP_POSITIONS,
+                gap: 2,
+                height: segHeight,
+                skew: segHeight
             });
-            marks.forEach((points, idx) => cv.quad(
-                points,
-                idx === selectedIndex && (liveReady || snap.overrideActive)
-                    ? t.cursorA0
-                    : MGU22.SEMANTIC.climateFrame4
-            ));
-            cv.fillRect(left, y + 3, totalWidth, 1, '#151b21');
+            for (let idx = 0; idx < marks.length; idx++) {
+                const frac = idx / (TEMP_POSITIONS - 1);
+                const segColor = MGU22.segmentGradientColor(frac, scaleActive, scaleActive && idx === selectedIndex);
+                cv.quad(marks[idx], segColor);
+            }
+            cv.fillRect(left, y + segHeight + 1, totalWidth, 1, withAlpha('#0a0e14', 0.8));
 
-            // OEM triangular pointer positioned at live rear damper setpoint
-            const fraction = selectedIndex / (positions - 1);
-            const markerX = left + totalWidth * fraction;
-            const markerTop = y - 10;
-            const markerWidth = 30;
-            const markerHeight = 11;
+            // OEM triangular pointer positioned above the segmented gradient bar
+            const markerX = left + totalWidth * displayFraction;
+            const markerTop = y - 16;
+            const markerWidth = 32;
+            const markerHeight = 12;
+            const pointerColor = scaleActive
+                ? (scaleRotaryEditing ? t.sel : t.cursorA0)
+                : withAlpha(MGU22.SEMANTIC.climateFrame4, 0.72);
             for (let row = 0; row < markerHeight; row++) {
                 const inset = Math.min(row, Math.floor((markerWidth - 1) / 2));
                 cv.fillRect(Math.round(markerX - markerWidth / 2 + inset), markerTop + row,
-                    markerWidth - inset * 2, 1, t.cursorA0);
+                    markerWidth - inset * 2, 1, pointerColor);
             }
-            cv.fillRect(Math.round(markerX) - 1, markerTop + 2, 2, 7, MGU22.SEMANTIC.climateFrame3);
+            cv.fillRect(Math.round(markerX) - 1, markerTop + 2, 2, 7,
+                scaleActive ? MGU22.SEMANTIC.climateFrame3 : MGU22.SEMANTIC.sliderGrid);
 
-            cv.text('16 °C · 0%', left, y + 36, 14, t.cold, { font: 'bold' });
-            const centerLabel = eligible
-                ? ihkaTemperatureC.toFixed(1) + ' °C · ' + mapped.percent + '% (0x' + hexByte + ')'
-                : ihkaTemperatureC.toFixed(1) + ' °C · ' + (unit ? 'INELIGIBLE' : 'SCANNING');
-            cv.text(centerLabel, (left + right) / 2, y + 36, 15, t.textFocused, { align: 'center', font: 'bold', spacing: 0.5 });
-            cv.text('28 °C · 70%', right, y + 36, 14, t.hot, { align: 'right', font: 'bold' });
+            // Clean scale range labels + rotary hint (no +/- caps)
+            cv.text('16 °C', left, rt.boxY + rt.boxH - 12, 14,
+                scaleActive ? t.cold : withAlpha(t.cold, 0.48), { font: 'bold' });
+            const scaleCenterHint = !scaleActive
+                ? (rawCabinNum !== null
+                    ? ('CABIN ' + rawCabinNum.toFixed(1) + ' °C · SCALE INACTIVE')
+                    : 'SCALE INACTIVE · PRESS REAR CLIMA TO ENABLE')
+                : scaleRotaryEditing
+                    ? 'TURN iDrive KNOB · PRESS TO CONFIRM'
+                    : scaleFocused
+                        ? 'PRESS iDrive KNOB OR DRAG TO ADJUST'
+                        : (ihkaTemperatureC.toFixed(1) + ' °C · ' + (ihkaSyncSelected ? 'SYNC 100%' : mapped.percent + '%'));
+            cv.text(scaleCenterHint, (left + right) / 2, rt.boxY + rt.boxH - 12, 14,
+                scaleRotaryEditing ? t.sel : (scaleActive ? t.textFocused : t.dim),
+                { align: 'center', font: 'bold', spacing: 0.4 });
+            cv.text('28 °C', right, rt.boxY + rt.boxH - 12, 14,
+                scaleActive ? t.hot : withAlpha(t.hot, 0.48), { align: 'right', font: 'bold' });
 
-            // Direct rotary + touch rear damper control bar inside OEM Climate Drawer
-            const ctrlY = cardY + 174; // y = 292..326
-            if (cv.own && typeof G.button === 'function') {
-                if (ihkaLocked) {
-                    G.button(cv, t, cardX + 24, ctrlY, 210, 34, 'Recover damper',
-                        armIhkaTest,
-                        { key: 'rear_recover', primary: true, busy: ihkaBusy });
-                    G.button(cv, t, cardX + 246, ctrlY, 170, 34, 'Auto (31 02)',
-                        stopIhkaOverride,
-                        { key: 'rear_stop_locked', busy: ihkaBusy || !eligible });
-                    G.button(cv, t, cardX + 428, ctrlY, 178, 34, 'IHKA service',
-                        () => setPage(5),
-                        { key: 'rear_open_svc' });
-                } else {
-                    G.button(cv, t, cardX + 24, ctrlY, 82, 34, '-0.5°',
-                        () => nudgeIhkaTemperature(-0.5),
-                        { key: 'rear_minus', busy: ihkaBusy || !eligible || ihkaTemperatureC <= 16 });
-                    G.button(cv, t, cardX + 114, ctrlY, 82, 34, '+0.5°',
-                        () => nudgeIhkaTemperature(0.5),
-                        { key: 'rear_plus', busy: ihkaBusy || !eligible || ihkaTemperatureC >= 28 });
-                    G.button(cv, t, cardX + 210, ctrlY, 114, 34, '0% Cold',
-                        () => commandPresetPosition(0),
-                        { key: 'rear_p0', busy: ihkaBusy || !eligible });
-                    G.button(cv, t, cardX + 332, ctrlY, 114, 34, '35% Mid',
-                        () => commandPresetPosition(35),
-                        { key: 'rear_p35', busy: ihkaBusy || !eligible });
-                    G.button(cv, t, cardX + 454, ctrlY, 120, 34, '70% Warm',
-                        () => commandPresetPosition(70),
-                        { key: 'rear_p70', busy: ihkaBusy || !eligible });
-                    G.button(cv, t, cardX + 588, ctrlY, 146, 34, 'Auto (31 02)',
-                        stopIhkaOverride,
-                        { key: 'rear_stop', busy: ihkaBusy || !eligible });
-                    G.button(cv, t, cardX + 742, ctrlY, 90, 34, 'Service',
-                        () => setPage(5),
-                        { key: 'rear_svc' });
-                }
-            }
-
-            // Single-line UDS / service status summary above the 4 chrome tiles
-            const statusLine = ihkaBusy
-                ? 'UDS -> 0x78 awaiting IHKA4 service response…'
-                : (ihkaLockReason || ihkaLastResult);
-            cv.text(statusLine.length > 78 ? statusLine.slice(0, 75) + '…' : statusLine,
-                cardX + 24, cardY + 234, 14,
-                ihkaBusy || ihkaLocked ? t.warn : (snap.overrideActive || eligible ? t.textFocused : t.dim));
-
-            // Bottom OEM climate drawer chrome tiles (real climatecontrol_button_selected.png mask)
-            const acEntry = entryByKey('airConditioning');
-            const blowerEntry = entryByKey('blower');
-            const rearSeatEntry = entryByKey('seatHeatingDriverRear') || entryByKey('seatHeatingPassengerRear');
-            const sysEntry = entryByKey('climateSystem');
-
-            const tileY = cardY + 256; // y = 374..432
-            const tileGap = 18;
-            const tileStartX = cardX + Math.round((cardW - (4 * 162 + 3 * tileGap)) / 2);
-            MGU22.drawClimateChromeTile(cv, t, tileStartX, tileY,
-                'ac', 'Cooling', shortValue(acEntry, 'WAIT'),
-                acEntry && isActiveTelemetry(acEntry.value), t.cold);
-            MGU22.drawClimateChromeTile(cv, t, tileStartX + (162 + tileGap), tileY,
-                blowerEntry && isActiveTelemetry(blowerEntry.value) ? 'fan_filled' : 'fan',
-                'Blower', shortValue(blowerEntry, 'WAIT'),
-                blowerEntry && isActiveTelemetry(blowerEntry.value), t.accent);
-            MGU22.drawClimateChromeTile(cv, t, tileStartX + 2 * (162 + tileGap), tileY,
-                'seat_heat', 'Rear seat', shortValue(rearSeatEntry, 'WAIT'),
-                rearSeatEntry && isActiveTelemetry(rearSeatEntry.value), t.hot);
-            MGU22.drawClimateChromeTile(cv, t, tileStartX + 3 * (162 + tileGap), tileY,
-                'air_dist', 'System', shortValue(sysEntry, 'WAIT'),
-                sysEntry && isActiveTelemetry(sysEntry.value), t.accent2);
-
-            // Right secondary OEM Drawer surface: live telemetry & IHKA4 damper status
-            const sideX = 1156, sideY = 118, sideW = 392, sideH = 326;
-            MGU22.drawDrawerCard(cv, t, sideX, sideY, sideW, sideH, { alpha: 0.72 });
-            MGU22.drawSectionLabel(cv, t, sideX + 20, sideY + 26, 'Zone data');
-
-            const masterStatus = signalStates.master || 'waiting';
-            const masterLabel = masterStatus === 'live' ? 'LIVE' :
-                masterStatus === 'available' ? 'AVAILABLE' :
-                masterStatus === 'error' ? 'ERROR' : 'WAITING';
-            MGU22.drawStatusPill(cv, t, sideX + 20, sideY + 40, sideW - 40,
-                'ClimateMaster · ' + masterLabel, masterStatus, 'fan');
-
-            MGU22.drawSectionLabel(cv, t, sideX + 20, sideY + 96, 'Reported temperature setpoints');
-            const setpointEntry = entryByKey('zoneTemperatureSetpoints');
-            const setpointValue = setpointEntry ? setpointEntry.value : 'Waiting for data';
-            cv.roundRect(sideX + 20, sideY + 106, sideW - 40, 50, 5, withAlpha(MGU22.SEMANTIC.climateAreaBg, 0.55));
-            cv.strokeRoundRect(sideX + 20, sideY + 106, sideW - 40, 50, 5, 1, withAlpha(MGU22.SEMANTIC.drawerE1, 0.5));
-            cv.text(setpointValue.length > 34 ? setpointValue.slice(0, 31) + '…' : setpointValue,
-                sideX + 32, sideY + 130, 16, setpointEntry ? t.text : t.dim, { font: setpointEntry ? 'bold' : 'label' });
-            cv.text('Raw SOME/IP climate telemetry', sideX + 32, sideY + 148, 12, t.dim);
-
-            MGU22.drawSectionLabel(cv, t, sideX + 20, sideY + 180, 'Cabin temperature (raw)');
-            const cabinEntry = entryByKey('cabinTemperature');
-            MGU22.drawIcon(cv, 'temp', sideX + 32, sideY + 204, 22, cabinEntry ? t.accent : t.dim);
-            cv.text(cabinEntry ? cabinEntry.value.slice(0, 28) : 'Waiting for data',
-                sideX + 52, sideY + 210, 16, cabinEntry ? t.text : t.dim);
-
-            cv.fillRect(sideX + 20, sideY + 230, sideW - 40, 1, withAlpha(MGU22.SEMANTIC.drawerE1, 0.45));
-            MGU22.drawSectionLabel(cv, t, sideX + 20, sideY + 252, 'IHKA4 damper service');
-            MGU22.drawIcon(cv, 'wrench', sideX + 32, sideY + 276, 20, eligible ? t.ok : t.dim);
-            cv.text(unit ? ('0x78 · ' + formatUnitSgbd(unit)) : '0x78 IHKA4 discovering…',
-                sideX + 50, sideY + 281, 15, eligible ? t.text : t.dim, { font: eligible ? 'bold' : 'label' });
-            const modeText = snap.overrideActive
-                ? ('Override ' + snap.lastRequestedPosition + '% · Sess: ' + snap.sessionMode + ' · KA: ' + (snap.keepAliveEnabled ? 'ON' : 'OFF'))
-                : snap.lastRequestedPosition === 'SYNC'
-                    ? ('SYNC 0x64 acknowledged · Sess: ' + snap.sessionMode)
-                    : ('IHKA4 / B58 auto · Sess: ' + snap.sessionMode + ' · KA: ' + (snap.keepAliveEnabled ? 'ON' : 'OFF'));
-            cv.text(modeText.slice(0, 44), sideX + 20, sideY + 306, 13, snap.overrideActive ? t.textFocused : t.dim);
-
-            MGU22.drawFooterNotice(cv, t,
-                eligible
-                    ? 'Live IHKA4 damper control (0x78 A122/17) · 0–70% range · press Auto (31 02) to restore B58 wheel'
-                    : 'Identifying 0x78 IHKA_G05 (0F2830) via 22 F1 50 · damper writes unlock automatically once verified',
-                snap.overrideActive ? 'warning' : 'neutral');
-        }
-
-        function drawStatus(cv, t) {
-            MGU22.drawMgu22Shell(cv, t, 'IHKA / climate signal monitor', 'vehicle_status');
-
-            Object.keys(SIGNALS).forEach((key, index) => {
-                const x = 284 + index * 428;
-                const status = signalStates[key];
-                const label = status === 'live' ? 'LIVE' :
-                    status === 'available' ? 'PROVIDER AVAILABLE' :
-                    status === 'error' ? 'ERROR' : 'WAITING';
-                MGU22.drawDrawerCard(cv, t, x, 118, 408, 76, { alpha: 0.72 });
-                MGU22.drawIcon(cv, SIGNAL_ICONS[key], x + 28, 142, 22, status === 'live' ? t.ok : t.accent2);
-                cv.text(SIGNAL_LABELS[key], x + 46, 148, 16, t.text, { font: 'bold' });
-                MGU22.drawStatusPill(cv, t, x + 16, 158, 376, label, status);
-            });
-
-            MGU22.drawDrawerCard(cv, t, 284, 206, 1264, 238, { alpha: 0.72 });
-            const rows = state.entries();
-            if (!rows.length) {
-                MGU22.drawIcon(cv, 'fan', 330, 322, 42, withAlpha(t.dim, 0.55));
-                cv.text('Waiting for climate status values…', 370, 320, 24, t.dim);
-                cv.text('Subscribed read-only to ClimateMaster, Climate, and Climate2 SOME/IP fields.',
-                    370, 350, 15, withAlpha(t.dim, 0.8));
-            } else {
-                rows.slice(0, 10).forEach((row, index) => {
-                    const y = 232 + index * 21;
-                    const value = row.value.length > 86 ? row.value.slice(0, 83) + '…' : row.value;
-                    MGU22.drawDataRow(cv, t, 304, y, 1224, row.label, value, null,
-                        isEnabledStatus(row.value), isDisabledStatus(row.value), index);
+            // Register temperature scale as FIRST selectable element in iDrive rotary ring when active
+            if (scaleActive && cv && typeof cv.target === 'function') {
+                cv.target(rt.boxX, rt.boxY, rt.boxW, rt.boxH, toggleScaleRotaryEdit, 'rear_scale', 10, {
+                    first: true,
+                    onStep: stepIhkaTemperatureRotary,
+                    onExit: exitScaleRotaryEdit,
+                    isEditing: () => scaleRotaryEditing
                 });
             }
 
-            const errors = Object.keys(signalErrors).map((key) =>
-                SIGNAL_LABELS[key] + ': ' + signalErrors[key]);
-            if (errors.length) {
-                MGU22.drawFooterNotice(cv, t, 'Signal setup warning: ' + errors.join(' | '), 'warning');
-            } else {
-                MGU22.drawFooterNotice(cv, t, 'Raw SOME/IP climate monitor · read-only · damper actuation uses UDS 0x31 service programme', 'neutral');
-            }
+            // Bottom row: 4 Interactive OEM Chrome Trapezoid Action Buttons (243x87, exact 1.5x uniform scale)
+            // 1. MAX A/C    -> 0% damper (min temp 16.0 °C)
+            // 2. MAX HEAT   -> 70% damper (max temp 28.0 °C)
+            // 3. SYNC       -> 100% damper (0x64)
+            // 4. REAR CLIMA -> toggle ARM IHKA takeover ON/OFF
+            const tileScale = 1.5;
+            const tileW = Math.round(162 * tileScale); // 243
+            const tileGap = 36;
+            const tileY = cardY + 212;                 // y = 330..417
+            const tileStartX = cardX + Math.round((cardW - (4 * tileW + 3 * tileGap)) / 2); // 376
+
+            const presetsDisabled = !scaleActive;
+            const maxAcActive = scaleActive && !ihkaSyncSelected && ihkaLastTargetPercent === 0;
+            const maxHeatActive = scaleActive && !ihkaSyncSelected && ihkaLastTargetPercent === 70;
+            const syncActive = scaleActive && ihkaSyncSelected;
+            const rearClimaDisabled = !ihkaArmed && !eligible;
+
+            MGU22.drawClimateChromeTile(cv, t, tileStartX, tileY,
+                'ac', 'MAX A/C', maxAcActive ? 'ACTIVE · 0%' : '0% · MIN',
+                maxAcActive, t.cold, {
+                    scale: tileScale,
+                    disabled: presetsDisabled,
+                    key: 'btn_max_ac',
+                    onClick: () => commandPresetPosition(0)
+                });
+
+            MGU22.drawClimateChromeTile(cv, t, tileStartX + (tileW + tileGap), tileY,
+                'temp', 'MAX HEAT', maxHeatActive ? 'ACTIVE · 70%' : '70% · MAX',
+                maxHeatActive, t.hot, {
+                    scale: tileScale,
+                    disabled: presetsDisabled,
+                    key: 'btn_max_heat',
+                    onClick: () => commandPresetPosition(70)
+                });
+
+            MGU22.drawClimateChromeTile(cv, t, tileStartX + 2 * (tileW + tileGap), tileY,
+                'sync', 'SYNC', syncActive ? 'ACTIVE · 100%' : '100% · SYNC',
+                syncActive, t.accent, {
+                    scale: tileScale,
+                    disabled: presetsDisabled,
+                    key: 'btn_sync',
+                    onClick: () => sendIhkaSync()
+                });
+
+            MGU22.drawClimateChromeTile(cv, t, tileStartX + 3 * (tileW + tileGap), tileY,
+                'rear_seat', 'REAR CLIMA',
+                ihkaArmed ? 'ON · ACTIVE' : (eligible ? 'OFF · AUTO' : 'LOCKED'),
+                ihkaArmed, t.ok, {
+                    scale: tileScale,
+                    disabled: rearClimaDisabled,
+                    key: 'btn_rear_clima',
+                    onClick: toggleRearClimaArm,
+                    targetOpts: !scaleActive ? { first: true } : null
+                });
+
+            // Clean driver-facing footer line (raw UDS hex & telemetry live on the temporary Debug tab)
+            const footerMsg = !eligible
+                ? (unit
+                    ? 'Rear damper blocked · requires IHKA_G05 (0F2830) at 0x78 · see Debug tab'
+                    : 'Identifying vehicle ECUs (read-only 22 F1 50) · see Debug tab for live telemetry')
+                : ihkaArmed
+                    ? (ihkaBusy
+                        ? 'Applying rear climate setting to IHKA4…'
+                        : ihkaSyncSelected
+                            ? 'SYNC active (100% damper) · Adjust scale or press REAR CLIMA to restore automatic control'
+                            : ('REAR CLIMA active · ' + ihkaTemperatureC.toFixed(1) + ' °C (' + mapped.percent + '% damper) · Press REAR CLIMA to restore automatic control'))
+                    : 'Standby · Displaying raw cabin temperature · Press REAR CLIMA to intercept rear damper control';
+            MGU22.drawFooterNotice(cv, t, footerMsg, ihkaArmed ? 'warning' : 'neutral');
         }
 
-        function drawIhkaActuator(cv, t) {
-            MGU22.drawMgu22Shell(cv, t, 'IHKA4 rear damper · Service programme (A122/17)', 'wrench');
+        function drawDebugTab(cv, t) {
+            MGU22.drawMgu22Shell(cv, t, 'Debug · Pre-release diagnostics', 'wrench');
             const unit = ihkaUnit();
             const eligible = isEligibleIhka(vehicleProfile);
             const snap = ihkaActuator.getSnapshot();
-            const pill = damperStatePillInfo(snap);
 
-            // Top ECU, hardware & session strip (y = 118..194)
-            MGU22.drawDrawerCard(cv, t, 284, 118, 1264, 76, { alpha: 0.74 });
-            MGU22.drawSectionLabel(cv, t, 304, 138, 'Target ECU · IK_CAN');
-            MGU22.drawStatusPill(cv, t, 304, 150, 288,
-                eligible ? 'IHKA4 · 0x78 ELIGIBLE' : unit ? 'IHKA · 0x78 INELIGIBLE' : 'IHKA · NOT DISCOVERED',
-                eligible ? 'available' : unit ? 'warning' : 'error', 'vehicle_status');
-            if (eligible) {
-                cv.text('SGBD: ' + formatUnitSgbd(unit) + '  ·  HWEL ' + IHKA4_HARDWARE.hwel.slice(0, 8),
-                    612, 148, 16, t.text, { font: 'bold' });
-                cv.text('PN ' + IHKA4_HARDWARE.partNumbers.join(' / ') +
-                    '  ·  TASU: ' + ihkaTransportStatus +
-                    '  ·  Sess: ' + snap.sessionMode +
-                    '  ·  KA: ' + (snap.keepAliveEnabled ? ('ON (' + snap.keepAliveCount + ')') : 'OFF'),
-                    612, 174, 14, t.dim);
-            } else {
-                cv.text('Detected: ' + formatUnitSgbd(unit) + '  ·  Required: IHKA_G05 [0F2830]',
-                    612, 148, 16, unit ? t.warn : t.text, { font: 'bold' });
-                cv.text('Target PN ' + IHKA4_HARDWARE.partNumbers.join(' / ') +
-                    ' (HWEL ' + IHKA4_HARDWARE.hwel.slice(0, 8) + ')  ·  TASU: ' + ihkaTransportStatus,
-                    612, 174, 14, t.dim);
-            }
-
-            MGU22.drawStatusPill(cv, t, 1248, 142, 280, pill.text, pill.status,
-                (eligible && !ihkaLocked) || snap.overrideActive ? 'wrench' : 'lock');
-
-            // Center OEM interactive damper scale + preset strip (y = 204..336)
-            MGU22.drawDrawerCard(cv, t, 284, 204, 1264, 132, {
-                glow: eligible || snap.overrideActive,
-                highlight: (eligible && !ihkaLocked) || snap.overrideActive
-            });
-            MGU22.drawSectionLabel(cv, t, 304, 224,
-                'Rear stratification damper · 16.0–28.0 °C (0–70% working range · Routine A122 / 0x17)');
-
-            const tr = MGU22.LAYOUT.ihkaTrack;
-            const trackLeft = tr.left, trackRight = tr.right, trackY = tr.y;
-            const trackWidth = trackRight - trackLeft;
-            const selectedIndex = Math.round((ihkaTemperatureC - 16) / 0.5);
-            const fraction = selectedIndex / 24;
-
-            MGU22.drawIcon(cv, 'minus', trackLeft - 24, trackY + 3, 26, t.cold);
-            MGU22.drawIcon(cv, 'plus', trackRight + 24, trackY + 3, 26, t.hot);
-
-            cv.roundRect(trackLeft, trackY, trackWidth, 8, 4, MGU22.SEMANTIC.sliderGrid);
-            const fillW = Math.round(trackWidth * fraction);
-            if (fillW > 2) {
-                cv.rampRect(trackLeft, trackY, fillW, 8, 4, [t.cold, t.accent2, t.hot], trackLeft, trackWidth);
-            }
-
-            // Preserve all 25 visible ticks (one for each 0.5 °C position)
-            const tickIntervals = 24;
-            for (let i = 0; i <= tickIntervals; i++) {
-                const tickCenterX = trackLeft + trackWidth * i / tickIntervals;
-                cv.fillRect(Math.round(tickCenterX) - 1, trackY - 6, 2, 20,
-                    i === selectedIndex ? t.cursorA0 : withAlpha(MGU22.SEMANTIC.climateFrame4, 0.72));
-            }
-            const markerX = trackLeft + trackWidth * fraction;
-            cv.roundRect(Math.round(markerX) - 6, trackY - 11, 12, 30, 4, t.cursorA0);
-            cv.fillRect(Math.round(markerX) - 1, trackY - 7, 2, 22, MGU22.SEMANTIC.climateAreaBg);
-
-            cv.text('16 °C (0%)', trackLeft, trackY + 34, 13, t.cold, { font: 'bold' });
-            cv.text('22 °C (35%)', (trackLeft + trackRight) / 2, trackY + 34, 13, t.dim, { align: 'center' });
-            cv.text('28 °C (70%)', trackRight, trackY + 34, 13, t.hot, { align: 'right', font: 'bold' });
-
-            // Rotary + touch preset buttons inside scale card (y = 298..330)
-            if (cv.own && typeof G.button === 'function') {
-                const py = 298;
-                G.button(cv, t, 304, py, 78, 32, '-0.5°', () => nudgeIhkaTemperature(-0.5),
-                    { key: 'svc_minus', busy: ihkaBusy || ihkaLocked || !eligible || ihkaTemperatureC <= 16 });
-                G.button(cv, t, 390, py, 78, 32, '+0.5°', () => nudgeIhkaTemperature(0.5),
-                    { key: 'svc_plus', busy: ihkaBusy || ihkaLocked || !eligible || ihkaTemperatureC >= 28 });
-                G.button(cv, t, 482, py, 108, 32, '0% Cold', () => commandPresetPosition(0),
-                    { key: 'svc_p0', busy: ihkaBusy || ihkaLocked || !eligible });
-                G.button(cv, t, 598, py, 108, 32, '35% Mid', () => commandPresetPosition(35),
-                    { key: 'svc_p35', busy: ihkaBusy || ihkaLocked || !eligible });
-                G.button(cv, t, 714, py, 114, 32, '70% Warm', () => commandPresetPosition(70),
-                    { key: 'svc_p70', busy: ihkaBusy || ihkaLocked || !eligible });
-                G.button(cv, t, 842, py, 178, 32,
-                    'Keep-Alive: ' + (snap.keepAliveEnabled ? 'ON' : 'OFF'),
-                    toggleIhkaKeepAlive,
-                    { key: 'svc_ka', primary: snap.keepAliveEnabled, busy: ihkaBusy });
-            }
-
-            // Big right-hand numeric readout inside slider card
-            const mapped = temperatureToPosition(ihkaTemperatureC);
-            const hexByte = mapped.byte.toString(16).padStart(2, '0').toUpperCase();
-            cv.fillRect(1188, 220, 1, 102, withAlpha(MGU22.SEMANTIC.drawerE1, 0.55));
-            cv.text(ihkaTemperatureC.toFixed(1) + ' °C', 1212, 268, 38, t.text, { font: 'bold' });
-            cv.text('Flap: ' + mapped.percent + '%  ·  XX: ' + hexByte, 1212, 296, 16, t.textFocused);
-            cv.text('0–70% limit · 500 ms debounce', 1212, 320, 13, t.dim);
-            cv.text('Reference position: ' + (ihkaOrdinaryPositionSent ? 'COMMAND SENT' : 'NOT SENT') +
-                ' · ACK not required', 1212, 340, 12, ihkaOrdinaryPositionSent ? t.textFocused : t.dim);
-
-            // Bottom UDS service programme actions + live TX/RX audit trail (y = 346..448)
-            MGU22.drawDrawerCard(cv, t, 284, 346, 1264, 102, { alpha: 0.78 });
-            MGU22.drawSectionLabel(cv, t, 304, 366, 'UDS service programme (31 01 start · 31 02 stop/auto · 31 03 result)');
-            const liveMsg = ihkaBusy ? 'Sending UDS command…' : (ihkaLockReason || ihkaLastResult);
-            const headline = (ihkaBusy || snap.overrideActive)
-                ? ('TX 31 01 A1 22 17 ' + hexByte + '  ·  ' + liveMsg)
-                : liveMsg;
-            cv.text(headline.length > 74 ? headline.slice(0, 71) + '…' : headline,
-                304, 390, 16, ihkaBusy || ihkaLocked ? t.warn : t.accent2, { font: 'bold' });
-
-            const latest = snap.auditLog && snap.auditLog[0];
-            const line1 = latest
-                ? (latest.op + ': TX ' + latest.txHex + ' -> RX ' + latest.rxHex +
-                    ' · ' + latest.status + ' · ' + latest.elapsedMs + ' ms')
-                : 'Audit: IHKA4 service programme ready (no 0x31 writes sent yet)';
-            cv.text(line1.length > 94 ? line1.slice(0, 91) + '…' : line1, 304, 414, 13, t.text);
-
-            const rxDate = latest ? new Date(latest.receivedAt || latest.at) : null;
-            const rxTime = rxDate
-                ? (rxDate.toLocaleTimeString() + '.' + String(rxDate.getMilliseconds()).padStart(3, '0'))
-                : '';
-            const line2 = latest
-                ? ('RX received ' + rxTime + ' · raw: ' + (latest.rxHex || 'TIMEOUT'))
-                : 'Signal chain: B58 -> BDC_BODY3 (0x40) -> IK_CAN -> IHKA4 (0x78) -> LIN #15';
-            cv.text(line2.length > 94 ? line2.slice(0, 91) + '…' : line2, 304, 434, 13,
-                latest && latest.rxHex && latest.rxHex !== 'TIMEOUT' ? t.textFocused : t.dim);
-
-            if (cv.own && typeof G.button === 'function') {
-                const bx1 = 964, bx2 = 1252, bw = 276, bh = 36;
-                G.button(cv, t, bx1, 358, bw, bh,
-                    ihkaLocked ? 'Recover lock' : ihkaSyncArmed ? 'SYNC Armed' : 'Arm SYNC (0x64)',
-                    armIhkaTest,
-                    { key: 'ihka_arm', primary: ihkaLocked || ihkaSyncArmed, busy: ihkaBusy || (!ihkaLocked && !eligible) });
-                G.button(cv, t, bx2, 358, bw, bh, 'Stop / Auto (31 02)',
-                    stopIhkaOverride,
-                    { key: 'ihka_stop', busy: ihkaBusy || !eligible });
-                G.button(cv, t, bx1, 402, bw, bh, 'Read Result (31 03)',
-                    readIhkaResult,
-                    { key: 'ihka_result', busy: ihkaBusy || !eligible });
-                G.button(cv, t, bx2, 402, bw, bh, 'SYNC (0x64)',
-                    () => sendIhkaPosition('SYNC'),
-                    { key: 'ihka_sync', busy: ihkaBusy || ihkaLocked || !eligible || !ihkaSyncArmed || !ihkaOrdinaryPositionSent });
-            }
-
-            MGU22.drawFooterNotice(cv, t,
-                'Live IHKA4 service programme (0x78 A122/17) · 3E 00 keep-alive holds override until Stop / Auto (31 02)',
-                'warning');
-        }
-
-        function drawSomeipExplorer(cv, t) {
-            MGU22.drawMgu22Shell(cv, t, 'SOME/IP catalog explorer', 'list_devices');
-            if (!catalogAnalysis) {
-                MGU22.drawDrawerCard(cv, t, 284, 118, 1264, 326, { glow: true });
-                MGU22.drawIcon(cv, 'list_devices', 344, 240, 52, t.accent2);
-                cv.text('No catalog has been analyzed yet.', 392, 232, 26, t.text, { font: 'bold' });
-                cv.text('Open Catalog grabber and capture someip-interfaces.json to get started.', 392, 272, 19, t.dim);
-                cv.text('The explorer is schema-tolerant and reports raw keys, paths, and identifiers.', 392, 306, 17, withAlpha(t.dim, 0.85));
-                MGU22.drawFooterNotice(cv, t, 'Structural overview only · IDs and meanings are not inferred, and nothing is written to the vehicle.', 'neutral');
-                return;
-            }
-            const s = catalogAnalysis.stats;
-            MGU22.drawMetricCard(cv, t, 284, 118, 224, 96, 'Objects', s.objects, '');
-            MGU22.drawMetricCard(cv, t, 524, 118, 224, 96, 'Arrays', s.arrays, '');
-            MGU22.drawMetricCard(cv, t, 764, 118, 224, 96, 'Values', s.scalarValues, '');
-            MGU22.drawMetricCard(cv, t, 1004, 118, 224, 96, 'Depth', s.maxDepth, '');
-            MGU22.drawStatusPill(cv, t, 1244, 148, 304, 'Candidate records: ' + catalogAnalysis.recordCount, 'available', 'list_devices');
-
-            MGU22.drawDrawerCard(cv, t, 284, 226, 1264, 218, { alpha: 0.74 });
-            MGU22.drawSectionLabel(cv, t, 304, 250, 'Common keys');
-            const keys = catalogAnalysis.commonKeys.slice(0, 10).map((x) => x.key + ' (' + x.count + ')').join('   ·   ');
-            cv.text(keys.slice(0, 115), 304, 276, 16, t.text);
-            MGU22.drawSectionLabel(cv, t, 304, 308, 'Discovered objects');
-            catalogAnalysis.records.slice(0, 4).forEach((r, i) => {
-                const ids = r.identifiers.map((x) => x.key + '=' + x.value).join(', ');
-                cv.text((i + 1) + '. ' + String(r.label).slice(0, 44) + '  ' + (ids || r.path).slice(0, 82),
-                    304, 336 + i * 24, 15, t.text);
-            });
-            MGU22.drawFooterNotice(cv, t, 'Structural overview only · IDs and meanings are not inferred, and nothing is written to the vehicle.', 'warning');
-        }
-
-        function drawAbout(cv, t) {
-            MGU22.drawMgu22Shell(cv, t, 'System information', 'info');
-
-            // Hero identity card
-            MGU22.drawDrawerCard(cv, t, 284, 118, 1264, 108, { glow: true, highlight: true });
-            MGU22.drawIcon(cv, 'vehicle_status', 342, 172, 54, t.accent2);
-            cv.text('2.5 Zone Climate', 392, 158, 32, t.text, { font: 'bold' });
-            cv.text('Target: G31 LCI SA 534 · IHKA4 0x78 (IHKA_G05 / 0F2830) · PN 64115B3ED63 / 64115B79352',
-                392, 188, 17, t.textFocused);
-            cv.text('Build 0.2.0 · Rear stratification damper service programme (A122/0x17: 31 01 / 31 02 / 31 03)',
-                392, 212, 15, t.dim);
-
-            // Left: detected vehicle & VIN
-            MGU22.drawDrawerCard(cv, t, 284, 238, 520, 206, { alpha: 0.74 });
-            MGU22.drawSectionLabel(cv, t, 304, 264, 'Detected vehicle');
-            const statusLabels = {
-                waiting: 'WAITING',
-                scanning: 'SCANNING ECUS',
-                'reading-vin': 'READING VIN',
-                identified: 'IDENTIFIED',
-                discovered: 'ECUS FOUND · VIN NOT READ',
-                unavailable: 'TASU UNAVAILABLE',
-                error: 'IDENTIFICATION ERROR'
-            };
-            const profileStatus = vehicleProfile.status || 'waiting';
-            MGU22.drawStatusPill(cv, t, 304, 278, 340,
-                statusLabels[profileStatus] || profileStatus,
-                profileStatus === 'identified' ? 'live' : profileStatus === 'error' ? 'error' : 'waiting',
-                'vehicle_status');
-
-            MGU22.drawSectionLabel(cv, t, 304, 344, 'VIN');
-            cv.text(vehicleProfile.vin || 'Not available', 304, 376, 22,
+            // Top-Left Card: Vehicle, ECU inventory & IHKA4 service state (x=284..904, y=118..276)
+            MGU22.drawDrawerCard(cv, t, 284, 118, 620, 158, { alpha: 0.74 });
+            MGU22.drawSectionLabel(cv, t, 304, 138, 'Vehicle & IHKA4 (0x78) · Temporary debug');
+            MGU22.drawStatusPill(cv, t, 304, 148, 266,
+                eligible ? 'IHKA4 · 0x78 ELIGIBLE' : unit ? 'IHKA · 0x78 INELIGIBLE' : 'SCANNING ECUS…',
+                eligible ? 'available' : unit ? 'warning' : 'waiting', 'vehicle_status');
+            cv.text('VIN: ' + (vehicleProfile.vin || 'not read'), 582, 168, 15,
                 vehicleProfile.vin ? t.text : t.dim, { font: vehicleProfile.vin ? 'bold' : 'label' });
-            if (vehicleProfile.vinEcu !== null && vehicleProfile.vinEcu !== undefined) {
-                cv.text('Read from ' + (ECU[vehicleProfile.vinEcu] || ('ECU 0x' + vehicleProfile.vinEcu.toString(16).toUpperCase())),
-                    304, 404, 14, t.dim);
-            }
 
-            // Right: ECU inventory & rear damper signal chain
-            MGU22.drawDrawerCard(cv, t, 820, 238, 728, 206, { alpha: 0.74 });
+            cv.text('SGBD: ' + formatUnitSgbd(unit) + '  ·  HWEL ' + IHKA4_HARDWARE.hwel.slice(0, 8) +
+                '  ·  PN ' + IHKA4_HARDWARE.partNumbers.join('/'),
+                304, 198, 13, eligible ? t.text : t.warn);
+
             const units = vehicleProfile.units || [];
-            const fmtUnit = (unit) => {
-                const hex = '0x' + Number(unit.address).toString(16).toUpperCase().padStart(2, '0');
-                const id = unit.sgbd || unit.sgbdIndex || ECU[unit.address] || 'ECU';
-                return hex + ' ' + id;
-            };
-            const row1 = units.slice(0, 3).map(fmtUnit).join('   ·   ');
-            const row2 = units.slice(3, 6).map(fmtUnit).join('   ·   ');
-            MGU22.drawSectionLabel(cv, t, 840, 264, 'ECU inventory · ' + units.length + ' detected');
-            cv.text(row1 || 'No ECU inventory yet', 840, 292, 15, units.length ? t.text : t.dim, { font: units.length ? 'bold' : 'label' });
-            if (row2) cv.text(row2, 840, 316, 15, t.text, { font: 'bold' });
-            if (vehicleProfile.error) {
-                cv.text(String(vehicleProfile.error).slice(0, 88), 840, 346, 14, t.warn);
-            } else {
-                cv.text('Rear damper loop: B58 -> BDC_BODY3 (0x40) -> IK_CAN -> IHKA4 (0x78) -> LIN #15',
-                    840, 350, 14, t.textFocused);
-                cv.text('SVT ref: HWEL 000051C7 · SWFL 000051C4 · CAFD 000051C9 · S15A-24-07-530',
-                    840, 376, 13, t.dim);
-            }
-            cv.text('UDS: 22 F1 50/F1 90 identification + live 0x31 A122/17 damper control (auto 3E 00 keep-alive).',
-                840, 412, 14, t.dim);
+            const fmtUnit = (u) => '0x' + Number(u.address).toString(16).toUpperCase().padStart(2, '0') + ' ' +
+                (u.sgbd || u.sgbdIndex || ECU[u.address] || 'ECU');
+            const ecuLine = units.length ? units.slice(0, 6).map(fmtUnit).join(' · ') : 'No ECUs discovered yet';
+            cv.text('ECUs (' + units.length + '): ' + (ecuLine.length > 76 ? ecuLine.slice(0, 73) + '…' : ecuLine),
+                304, 222, 12, units.length ? t.textFocused : t.dim);
 
+            const armedStr = ihkaArmed ? 'ON' : 'OFF';
+            const ovrStr = ihkaSyncSelected ? 'SYNC(100%)' : (snap.overrideActive ? (snap.lastRequestedPosition + '%') : 'AUTO');
+            cv.text('ARM: ' + armedStr + ' · State: ' + ovrStr + ' · Sess: ' + snap.sessionMode +
+                ' · KA: ' + (snap.keepAliveEnabled ? ('ON(' + snap.keepAliveCount + ')') : 'OFF'),
+                304, 244, 13, ihkaArmed ? t.textFocused : t.dim);
+            cv.text('TASU: ' + ihkaTransportStatus + ' · Ref sent: ' + (ihkaOrdinaryPositionSent ? 'YES' : 'NO') +
+                ' · Build ' + appVersion,
+                304, 264, 12, t.dim);
+
+            // Top-Right Card: Live SOME/IP telemetry (x=920..1548, y=118..276)
+            MGU22.drawDrawerCard(cv, t, 920, 118, 628, 158, { alpha: 0.74 });
+            MGU22.drawSectionLabel(cv, t, 940, 138, 'SOME/IP signals (read-only)');
+            const sigSummary = Object.keys(SIGNALS).map((k) =>
+                SIGNAL_LABELS[k] + ': ' + String(signalStates[k] || 'waiting').toUpperCase()
+            ).join('  ·  ');
+            cv.text(sigSummary, 940, 158, 13,
+                signalStates.master === 'live' || signalStates.climate2 === 'live' ? t.ok : t.dim, { font: 'bold' });
+
+            const rawCabin = entryByKey('cabinTemperature');
+            const parsedCabin = cabinTemperatureC();
+            const rawSetpoints = entryByKey('zoneTemperatureSetpoints');
+            const rawAc = entryByKey('airConditioning');
+            const rawMaxAc = entryByKey('maxAirConditioning');
+            const rawSys = entryByKey('climateSystem');
+            const rawBlower = entryByKey('blower');
+            const rawComp = entryByKey('compressorPower');
+            const rawFront = entryByKey('acFront');
+            const rawSeatDR = entryByKey('seatHeatingDriver');
+            const rawSeatDRR = entryByKey('seatHeatingDriverRear');
+            const rawSeatPS = entryByKey('seatHeatingPassenger');
+            const rawSeatPSR = entryByKey('seatHeatingPassengerRear');
+
+            const valOrDash = (e) => (e && e.value ? String(e.value) : '—');
+            const debugRows = [
+                ['Cabin temp (raw)', valOrDash(rawCabin) + (parsedCabin !== null ? ('  ->  ' + parsedCabin.toFixed(1) + ' °C') : '')],
+                ['Zone setpoints', valOrDash(rawSetpoints)],
+                ['Sys / A/C / MAX', valOrDash(rawSys) + ' / ' + valOrDash(rawAc) + ' / ' + valOrDash(rawMaxAc)],
+                ['Blower / Comp / Frt', valOrDash(rawBlower) + ' / ' + valOrDash(rawComp) + ' / ' + valOrDash(rawFront)],
+                ['Seats DR/DRR/PS/PSR', valOrDash(rawSeatDR) + '/' + valOrDash(rawSeatDRR) + '/' + valOrDash(rawSeatPS) + '/' + valOrDash(rawSeatPSR)]
+            ];
+            for (let i = 0; i < debugRows.length; i++) {
+                const ry = 180 + i * 20;
+                const valText = debugRows[i][1].length > 44 ? debugRows[i][1].slice(0, 41) + '…' : debugRows[i][1];
+                cv.text(debugRows[i][0], 940, ry, 13, t.dim);
+                cv.text(valText, 1110, ry, 13, t.text);
+            }
+
+            // Bottom Card: UDS Audit Trail + 31 03 Result + Catalog + Debug Actions (x=284..1548, y=286..446)
+            MGU22.drawDrawerCard(cv, t, 284, 286, 1264, 160, { alpha: 0.78 });
+            MGU22.drawSectionLabel(cv, t, 304, 306, 'UDS audit log (0x78 A122/17) & Catalog grabber');
+
+            const liveMsg = ihkaBusy ? 'Sending UDS command…' : ihkaLastResult;
+            cv.text(liveMsg.length > 76 ? liveMsg.slice(0, 73) + '…' : liveMsg,
+                304, 328, 15, ihkaBusy ? t.warn : t.accent2, { font: 'bold' });
+
+            const logs = snap.auditLog || [];
+            if (!logs.length) {
+                cv.text('Audit: no UDS 0x31 / 0x10 frames sent yet (read-only startup).', 304, 354, 13, t.dim);
+                cv.text('Signal chain: B58 -> BDC_BODY3 (0x40) -> IK_CAN -> IHKA4 (0x78) -> LIN #15', 304, 376, 13, t.dim);
+            } else {
+                const showCount = Math.min(3, logs.length);
+                for (let i = 0; i < showCount; i++) {
+                    const recItem = logs[i];
+                    const ts = formatTimeMs(recItem.receivedAt || recItem.at);
+                    const rowStr = '[' + ts + '] ' + recItem.op + ': TX ' + recItem.txHex +
+                        ' -> RX ' + recItem.rxHex + ' (' + recItem.status + ', ' + recItem.elapsedMs + 'ms)';
+                    cv.text(rowStr.length > 86 ? rowStr.slice(0, 83) + '…' : rowStr,
+                        304, 352 + i * 20, 12,
+                        i === 0 && recItem.rxHex && recItem.rxHex !== 'TIMEOUT' ? t.textFocused : t.text);
+                }
+            }
+
+            // 31 03 last result & Catalog summary line at bottom of debug card
+            const resRec = snap.lastResultRecord ? ('31 03 rec: ' + snap.lastResultRecord.hex) : '31 03 rec: none';
+            const catText = catalogBusy
+                ? 'Catalog: grabbing…'
+                : catalogResult && catalogResult.error
+                    ? ('Catalog ERR: ' + catalogResult.error.slice(0, 32))
+                    : catalogResult
+                        ? ('Catalog OK: ' + catalogResult.bytes + ' B · ' +
+                            (catalogAnalysis ? (catalogAnalysis.recordCount + ' recs') : (catalogResult.rootEntries + ' roots')) +
+                            ' · ' + catalogResult.sha256.slice(0, 10))
+                        : 'Catalog: not captured';
+            const summaryLine = resRec + '   |   ' + catText;
+            cv.text(summaryLine.length > 86 ? summaryLine.slice(0, 83) + '…' : summaryLine,
+                304, 434, 13, catalogResult && !catalogResult.error ? t.ok : t.dim);
+
+            // Right-side debug action buttons (2x2 grid)
+            if (cv.own && typeof G.button === 'function') {
+                const bx1 = 972, bx2 = 1256, bw = 272, bh = 38;
+                G.button(cv, t, bx1, 314, bw, bh, 'Read Result (31 03)',
+                    readIhkaResult,
+                    { key: 'dbg_result', busy: ihkaBusy || !eligible });
+                G.button(cv, t, bx2, 314, bw, bh, 'Keep-Alive: ' + (snap.keepAliveEnabled ? 'ON' : 'OFF'),
+                    toggleIhkaKeepAlive,
+                    { key: 'dbg_ka', primary: snap.keepAliveEnabled, busy: ihkaBusy });
+                G.button(cv, t, bx1, 362, bw, bh, catalogBusy ? 'Grabbing…' : 'Grab Catalog',
+                    runCatalogGrab,
+                    { key: 'dbg_catalog', busy: catalogBusy });
+                G.button(cv, t, bx2, 362, bw, bh, 'Stop / Auto (31 02)',
+                    () => releaseToAuto(),
+                    { key: 'dbg_stop', busy: ihkaBusy || !eligible });
+                cv.text('Temp pre-release diagnostics · remove tab for final release',
+                    bx1, 434, 12, t.dim);
+            }
+
+            const errs = Object.keys(signalErrors).map((k) => SIGNAL_LABELS[k] + ': ' + signalErrors[k]);
             MGU22.drawFooterNotice(cv, t,
-                'Live IHKA4 damper control unlocks automatically once 0x78 IHKA_G05 (0F2830) is confirmed · 0x64 SYNC double-gated',
-                'neutral');
-        }
-
-        function drawCatalogGrabber(cv, t) {
-            MGU22.drawMgu22Shell(cv, t, 'SOME/IP catalog', 'download');
-
-            MGU22.drawDrawerCard(cv, t, 284, 118, 1264, 96, { alpha: 0.74 });
-            MGU22.drawIcon(cv, 'download', 330, 166, 36, t.accent2);
-            MGU22.drawSectionLabel(cv, t, 366, 144, 'System file');
-            cv.text(DEFAULT_SOURCE, 366, 174, 21, t.text, { font: 'bold' });
-            cv.text('The original file is copied unchanged to the app data directory.', 366, 198, 15, t.dim);
-
-            MGU22.drawDrawerCard(cv, t, 284, 226, 1264, 218, { alpha: 0.74 });
-            if (catalogBusy) {
-                cv.text('Reading and validating catalog…', 308, 336, 25, t.accent, { font: 'bold' });
-            } else if (!catalogResult) {
-                cv.text('No catalog captured yet. Select "Catalog" to begin.', 308, 336, 22, t.dim);
-            } else if (catalogResult.error) {
-                MGU22.drawStatusPill(cv, t, 308, 248, 210, 'Grab failed', 'error', 'warning');
-                cv.text(catalogResult.error.slice(0, 110), 308, 316, 18, t.warn);
-                cv.text('Check file permissions and the source path on the head unit.', 308, 352, 16, t.dim);
-            } else {
-                MGU22.drawStatusPill(cv, t, 308, 248, 260, 'Capture successful', 'available', 'download');
-                cv.text('Size: ' + catalogResult.bytes + ' bytes', 308, 308, 19, t.text);
-                cv.text('Top-level entries: ' + catalogResult.rootEntries, 640, 308, 19, t.text);
-                cv.text('SHA-256: ' + catalogResult.sha256.slice(0, 32) + '…', 308, 344, 16, t.dim);
-                cv.text('Saved: ' + catalogResult.outputPath, 308, 382, 15, t.text);
-                cv.text('Metadata: ' + catalogResult.metadataPath, 308, 412, 15, t.dim);
-            }
-            MGU22.drawFooterNotice(cv, t, 'Read-only operation · the source file is never modified', 'neutral');
+                errs.length
+                    ? ('Signal warning: ' + errs.join(' | '))
+                    : ('Temporary debug tab (pre-release) · SVT ref HWEL 000051C7 · SWFL 000051C4 · CAFD 000051C9'),
+                errs.length ? 'warning' : 'neutral');
         }
 
         async function runCatalogGrab() {
@@ -751,32 +603,33 @@ mgu.run({
         async function render() {
             const theme = currentTheme();
             const cv = ctx.canvas(W, H).clear(theme.bg);
-            if (page === 0) drawRear(cv, theme);
-            else if (page === 1) drawStatus(cv, theme);
-            else if (page === 2) drawAbout(cv, theme);
-            else if (page === 3) drawCatalogGrabber(cv, theme);
-            else if (page === 4) drawSomeipExplorer(cv, theme);
-            else drawIhkaActuator(cv, theme);
+            if (page === 0) drawClimateMain(cv, theme);
+            else drawDebugTab(cv, theme);
             MGU22.drawSelectionRail(cv, theme, PAGE_ITEMS, page, setPage);
+
             const snap = ihkaActuator.getSnapshot();
             const eligible = isEligibleIhka(vehicleProfile);
-            const badges = snap.overrideActive
-                ? [{ text: 'DAMPER ' + snap.lastRequestedPosition + '%', color: 'warn' }]
-                : ihkaLocked
-                    ? [{ text: 'LOCKED', color: 'warn' }]
-                    : ihkaSyncArmed
-                        ? [{ text: 'SYNC ARMED', color: 'warn' }]
-                        : eligible
-                            ? [{ text: 'IHKA4 LIVE', color: 'ok' }]
-                            : ihkaUnit()
-                                ? [{ text: 'INELIGIBLE', color: 'warn' }]
-                                : [{ text: 'SCANNING', color: 'accent' }];
+            const badges = ihkaArmed
+                ? (ihkaSyncSelected
+                    ? [{ text: 'SYNC 100%', color: 'accent' }]
+                    : snap.overrideActive && typeof snap.lastRequestedPosition === 'number'
+                        ? [{ text: 'REAR ' + snap.lastRequestedPosition + '%', color: 'warn' }]
+                        : [{ text: 'REAR ON', color: 'ok' }])
+                : eligible
+                    ? [{ text: 'STANDBY', color: 'accent' }]
+                    : ihkaUnit()
+                        ? [{ text: 'INELIGIBLE', color: 'warn' }]
+                        : [{ text: 'SCANNING', color: 'accent' }];
+            // Empty top page tabs: navigation stays exclusively on the left OEM SelectionBar;
+            // Settings remains accessible in the top header strip.
             G.frame(cv, theme, [], -1, badges);
             await ui.image('MAIN_GFX', cv);
         }
 
         function setPage(next) {
-            page = (next + PAGES.length) % PAGES.length;
+            const nextPage = (next + PAGES.length) % PAGES.length;
+            if (nextPage !== 0) scaleRotaryEditing = false;
+            page = nextPage;
             ui.text('BTN_PAGE', 'Next page');
             ui.text('BTN_PAGE_PREV', 'Previous page');
             return render();
@@ -798,32 +651,124 @@ mgu.run({
             await render();
         }
 
-        function armIhkaTest() {
-            if (ihkaBusy) return;
-            // Explicit recovery after an NRC/timeout lockout, or fresh arm for 0x64 SYNC.
-            const wasLocked = ihkaLocked;
-            ihkaLocked = false;
-            ihkaLockReason = '';
-            if (wasLocked) {
-                ihkaSyncArmed = false;
-                ihkaLastResult = 'Lock cleared · rear damper live control ready';
-                log.warn('IHKA4 rear damper lockout recovered by user');
+        function toggleScaleRotaryEdit() {
+            if (!ihkaArmed || !isEligibleIhka(vehicleProfile) || ihkaBusy) {
+                scaleRotaryEditing = false;
                 return render();
             }
-            if (!isEligibleIhka(vehicleProfile)) {
-                ihkaSyncArmed = false;
-                ihkaLastResult = 'Blocked: exact IHKA_G05 (0F2830) at 0x78 is required';
+            if (scaleRotaryEditing) {
+                scaleRotaryEditing = false;
+                if (ihkaDebounce !== null) {
+                    clearTimeout(ihkaDebounce);
+                    ihkaDebounce = null;
+                    sendIhkaTemperature();
+                    return;
+                }
                 return render();
             }
-            if (!ihkaOrdinaryPositionSent) {
-                ihkaSyncArmed = false;
-                ihkaLastResult = 'SYNC requires a 0%, 35% or 70% position command first (ACK not required)';
-                return render();
-            }
-            ihkaSyncArmed = true;
-            ihkaLastResult = 'SYNC (0x64) armed — press SYNC to run damper calibration';
-            log.warn('IHKA4 SYNC (0x64) armed by user; target ECU 0x78, routine A122/17');
+            scaleRotaryEditing = true;
             return render();
+        }
+
+        function exitScaleRotaryEdit() {
+            if (!scaleRotaryEditing) return;
+            scaleRotaryEditing = false;
+            render();
+        }
+
+        function stepIhkaTemperatureRotary(deltaSteps) {
+            if (!ihkaArmed || !isEligibleIhka(vehicleProfile) || ihkaBusy) return;
+            const step = Number(deltaSteps) || 0;
+            if (!step) return;
+            const next = snapTempC(ihkaTemperatureC + step * TEMP_STEP);
+            if (next === ihkaTemperatureC && !ihkaSyncSelected) return;
+            ihkaTemperatureC = next;
+            ihkaSyncSelected = false;
+            const mapped = temperatureToPosition(ihkaTemperatureC);
+            ihkaLastTargetPercent = mapped.percent;
+            ihkaLastResult = 'Target ' + ihkaTemperatureC.toFixed(1) + ' °C -> ' + mapped.percent + '% (500 ms debounce)';
+            render();
+            scheduleIhkaTemperature();
+        }
+
+        function toggleRearClimaArm() {
+            if (ihkaBusy) return;
+            if (!ihkaArmed) {
+                if (!isEligibleIhka(vehicleProfile)) {
+                    ihkaLastResult = 'Blocked: exact IHKA_G05 (0F2830) at 0x78 is required';
+                    return render();
+                }
+                ihkaArmed = true;
+                ihkaSyncSelected = false;
+                ihkaCommandSentThisArm = false;
+                scaleRotaryEditing = false;
+                const cabinC = cabinTemperatureC();
+                ihkaTemperatureC = cabinC !== null ? snapTempC(cabinC) : 22.0;
+                ihkaLastTargetPercent = null;
+                if (!ihkaKeepAliveTouched) {
+                    ihkaActuator.setKeepAlive(true, vehicleProfile, () => { render(); });
+                }
+                ihkaLastResult = 'REAR CLIMA active · adjust scale, MAX A/C (0%), MAX HEAT (70%) or SYNC (100%)';
+                log.info('REAR CLIMA (ARM IHKA) activated at ' + ihkaTemperatureC.toFixed(1) + ' °C');
+                const wasRotary = currentFocusKey() === 'tgt:btn_rear_clima';
+                return render().then(() => {
+                    if (wasRotary) setFocusTarget('rear_scale');
+                });
+            }
+            return releaseToAuto();
+        }
+
+        async function releaseToAuto() {
+            if (ihkaBusy) return;
+            if (ihkaDebounce !== null) {
+                clearTimeout(ihkaDebounce);
+                ihkaDebounce = null;
+            }
+            scaleRotaryEditing = false;
+            const snap = ihkaActuator.getSnapshot();
+            const needStop = isEligibleIhka(vehicleProfile) &&
+                (ihkaCommandSentThisArm || snap.overrideActive || snap.sessionMode === 'extended' || ihkaSyncSelected);
+            const focusWasActiveCtrl = currentFocusKey() === 'tgt:rear_scale' ||
+                currentFocusKey() === 'tgt:btn_max_ac' ||
+                currentFocusKey() === 'tgt:btn_max_heat' ||
+                currentFocusKey() === 'tgt:btn_sync';
+
+            ihkaArmed = false;
+            ihkaSyncSelected = false;
+            ihkaLastTargetPercent = null;
+            ihkaCommandSentThisArm = false;
+            ihkaActuator.stopKeepAlive();
+
+            if (!needStop) {
+                ihkaLastResult = 'REAR CLIMA off · automatic IHKA4 / B58 control';
+                await render();
+                if (focusWasActiveCtrl) setFocusTarget('btn_rear_clima');
+                return;
+            }
+
+            ihkaBusy = true;
+            ihkaLastResult = 'TX 31 02 A1 22 17 (releasing damper to IHKA4 / B58 auto)…';
+            await render();
+            try {
+                const result = await ihkaActuator.stopRoutine(vehicleProfile);
+                if (result.status === 'accepted') {
+                    ihkaLastResult = 'Released to IHKA4 / B58 auto · RX ' + formatHexBytes(result.bytes) +
+                        (result.sessionRestored ? ' + 10 01' : '');
+                } else if (result.status === 'rejected') {
+                    ihkaLastResult = 'StopRoutine NRC 0x' + result.nrc.toString(16).padStart(2, '0').toUpperCase() +
+                        ' (' + nrcLabel(result.nrc) + ') · disarmed cleanly';
+                } else {
+                    ihkaLastResult = 'StopRoutine no positive reply (' + result.status + ') · disarmed cleanly';
+                }
+                log.info('IHKA4 StopRoutine result: ' + JSON.stringify(result));
+            } catch (error) {
+                ihkaLastResult = 'StopRoutine failed (disarmed cleanly): ' + String(error && error.message || error);
+                log.warn('IHKA4 StopRoutine: ' + ihkaLastResult);
+            } finally {
+                ihkaBusy = false;
+                await render();
+                if (focusWasActiveCtrl) setFocusTarget('btn_rear_clima');
+            }
         }
 
         function toggleIhkaKeepAlive() {
@@ -837,90 +782,71 @@ mgu.run({
             return render();
         }
 
-        function updateIhkaTemperatureFromX(x, track) {
-            if (ihkaBusy || ihkaLocked) return;
-            const tr = track || MGU22.LAYOUT.ihkaTrack;
-            const ratio = Math.max(0, Math.min(1, (x - tr.left) / (tr.right - tr.left)));
-            const halfDegreeIndex = Math.round(ratio * 24);
-            ihkaTemperatureC = 16 + halfDegreeIndex * 0.5;
+        function updateIhkaTemperatureFromX(x) {
+            if (!ihkaArmed || ihkaBusy) return;
+            const rt = MGU22.LAYOUT.rearTrack;
+            const ratio = Math.max(0, Math.min(1, (x - rt.left) / (rt.right - rt.left)));
+            const halfDegreeIndex = Math.round(ratio * (TEMP_POSITIONS - 1));
+            ihkaTemperatureC = TEMP_MIN + halfDegreeIndex * TEMP_STEP;
+            ihkaSyncSelected = false;
             const mapped = temperatureToPosition(ihkaTemperatureC);
+            ihkaLastTargetPercent = mapped.percent;
             ihkaLastResult = 'Target ' + ihkaTemperatureC.toFixed(1) + ' °C -> ' + mapped.percent + '% (pending send)';
             render();
         }
 
-        function nudgeIhkaTemperature(deltaC) {
-            if (ihkaBusy || ihkaLocked) return;
-            if (!isEligibleIhka(vehicleProfile)) {
-                ihkaLastResult = 'Blocked: exact IHKA_G05 (0F2830) at 0x78 is required';
-                render();
-                return;
-            }
-            const next = Math.max(16, Math.min(28, Math.round((ihkaTemperatureC + deltaC) * 2) / 2));
-            ihkaTemperatureC = next;
-            const mapped = temperatureToPosition(ihkaTemperatureC);
-            ihkaLastResult = 'Target ' + ihkaTemperatureC.toFixed(1) + ' °C -> ' + mapped.percent + '% (500 ms debounce)';
-            render();
-            scheduleIhkaTemperature();
-        }
-
         function commandPresetPosition(percent) {
-            if (ihkaBusy || ihkaLocked) return;
+            if (!ihkaArmed || ihkaBusy) return;
             if (!isEligibleIhka(vehicleProfile)) {
                 ihkaLastResult = 'Blocked: exact IHKA_G05 (0F2830) at 0x78 is required';
-                render();
-                return;
+                return render();
             }
             if (ihkaDebounce !== null) {
                 clearTimeout(ihkaDebounce);
                 ihkaDebounce = null;
             }
+            scaleRotaryEditing = false;
+            ihkaSyncSelected = false;
             ihkaTemperatureC = positionToTemperatureC(percent);
+            ihkaLastTargetPercent = percent;
             return sendIhkaTemperature();
         }
 
         function scheduleIhkaTemperature() {
             if (ihkaDebounce !== null) clearTimeout(ihkaDebounce);
-            if (ihkaBusy || ihkaLocked) {
+            if (!ihkaArmed || ihkaBusy) {
                 render();
                 return;
             }
             ihkaDebounce = setTimeout(() => {
                 ihkaDebounce = null;
-                if (!ihkaTouching) sendIhkaTemperature();
+                if (!ihkaTouching && ihkaArmed) sendIhkaTemperature();
             }, 500);
         }
 
         async function sendIhkaTemperature() {
-            if (ihkaBusy || ihkaLocked) return;
+            if (!ihkaArmed || ihkaBusy) return;
             if (!isEligibleIhka(vehicleProfile)) {
                 ihkaLastResult = 'Blocked: exact IHKA_G05 (0F2830) at 0x78 is required';
                 await render();
                 return;
             }
             const target = temperatureToPosition(ihkaTemperatureC);
-            ihkaSyncArmed = false;
+            ihkaSyncSelected = false;
+            ihkaLastTargetPercent = target.percent;
             ihkaBusy = true;
-            ihkaLocked = true;
-            ihkaLockReason = 'Waiting for IHKA4 acknowledgement';
             ihkaLastResult = 'TX 31 01 A1 22 17 ' + target.byte.toString(16).padStart(2, '0').toUpperCase() +
                 ' (' + target.temperatureC.toFixed(1) + ' °C -> ' + target.percent + '%)';
             await render();
             try {
                 const result = await ihkaActuator.setPosition(vehicleProfile, target.percent);
-                // A reference command is considered issued once the UDS transaction
-                // returns, even if the ECU's positive ACK is absent or non-standard.
-                // SYNC still requires an explicit user arm after this reference command.
+                ihkaCommandSentThisArm = true;
                 if (isSyncReferencePosition(target.percent)) ihkaOrdinaryPositionSent = true;
                 if (result.status === 'accepted') {
-                    ihkaLocked = false;
-                    ihkaLockReason = '';
                     ihkaLastResult = 'Accepted · RX ' + (result.rxHex || formatHexBytes(result.bytes)) +
                         (result.sessionEscalated ? ' (ext sess)' : '');
                 } else {
-                    // A missing/unexpected positive reply is telemetry, not a control lockout.
-                    // Keep the slider available so the driver can issue the next setpoint.
-                    ihkaLocked = false;
-                    ihkaLockReason = '';
+                    // Missing/unexpected positive reply is telemetry, not a control lockout (PR #3).
                     ihkaLastResult = result.status === 'rejected'
                         ? 'NRC 0x' + result.nrc.toString(16).padStart(2, '0').toUpperCase() +
                           ' (' + nrcLabel(result.nrc) + ') · next command remains available'
@@ -928,8 +854,6 @@ mgu.run({
                 }
                 log.info('IHKA4 damper target ' + target.temperatureC + ' °C (' + target.percent + '%): ' + JSON.stringify(result));
             } catch (error) {
-                ihkaLocked = false;
-                ihkaLockReason = '';
                 ihkaLastResult = 'Request failed (control remains available): ' + String(error && error.message || error);
                 log.warn('IHKA4 damper target: ' + ihkaLastResult);
             } finally {
@@ -938,98 +862,39 @@ mgu.run({
             }
         }
 
-        async function sendIhkaPosition(position) {
-            if (ihkaBusy || ihkaLocked) return;
-            if (position === 'SYNC' && (!ihkaOrdinaryPositionSent || !ihkaSyncArmed)) {
-                ihkaSyncArmed = false;
-                ihkaLastResult = !ihkaOrdinaryPositionSent
-                    ? 'SYNC blocked: first send a 0%, 35% or 70% reference position (ACK not required)'
-                    : 'SYNC blocked: press Arm SYNC before invoking SYNC';
-                await render();
-                return;
-            }
-            ihkaSyncArmed = false;
+        async function sendIhkaSync() {
+            if (!ihkaArmed || ihkaBusy) return;
             if (!isEligibleIhka(vehicleProfile)) {
                 ihkaLastResult = 'Blocked: discovered IHKA_G05 (0F2830) at 0x78 is required';
                 await render();
                 return;
             }
-            ihkaBusy = true;
-            ihkaLocked = true;
-            ihkaLockReason = 'Waiting for IHKA4 acknowledgement';
-            ihkaLastResult = 'Request: ' + (position === 'SYNC' ? 'SYNC (0x64)' : position + '%');
-            await render();
-            try {
-                const result = await ihkaActuator.setPosition(vehicleProfile, position);
-                // Record reference-position dispatch independently of ACK parsing.
-                if (isSyncReferencePosition(position)) ihkaOrdinaryPositionSent = true;
-                if (result.status === 'accepted') {
-                    ihkaLocked = false;
-                    ihkaLockReason = '';
-                    ihkaLastResult = (position === 'SYNC' ? 'SYNC accepted · RX ' : 'Accepted · RX ') +
-                        formatHexBytes(result.bytes);
-                } else if (result.status === 'rejected') {
-                    ihkaLocked = false;
-                    ihkaLockReason = '';
-                    ihkaLastResult = 'NRC 0x' + result.nrc.toString(16).padStart(2, '0').toUpperCase() +
-                        ' (' + nrcLabel(result.nrc) + ') · next command remains available';
-                } else {
-                    ihkaLocked = false;
-                    ihkaLockReason = '';
-                    ihkaLastResult = 'No positive response (' + result.status + ') · next command remains available';
-                }
-                log.info('IHKA4 RoutineControl result: ' + JSON.stringify(result));
-            } catch (error) {
-                ihkaLocked = false;
-                ihkaLockReason = '';
-                ihkaLastResult = 'Request failed (control remains available): ' + String(error && error.message || error);
-                log.warn('IHKA4 RoutineControl: ' + ihkaLastResult);
-            } finally {
-                ihkaBusy = false;
-                await render();
-            }
-        }
-
-        async function stopIhkaOverride() {
-            if (ihkaBusy) return;
             if (ihkaDebounce !== null) {
                 clearTimeout(ihkaDebounce);
                 ihkaDebounce = null;
             }
-            if (!isEligibleIhka(vehicleProfile)) {
-                ihkaActuator.stopKeepAlive();
-                ihkaSyncArmed = false;
-                ihkaLastResult = 'Blocked: discovered IHKA_G05 (0F2830) at 0x78 is required';
-                await render();
-                return;
-            }
+            scaleRotaryEditing = false;
+            ihkaSyncSelected = true;
+            ihkaLastTargetPercent = 100;
             ihkaBusy = true;
-            ihkaSyncArmed = false;
-            ihkaLastResult = 'TX 31 02 A1 22 17 (StopRoutine · returning damper to IHKA4 / B58 auto)…';
+            ihkaLastResult = 'TX 31 01 A1 22 17 64 (SYNC · 100% damper)';
             await render();
             try {
-                const result = await ihkaActuator.stopRoutine(vehicleProfile);
+                const result = await ihkaActuator.setPosition(vehicleProfile, 'SYNC');
+                ihkaCommandSentThisArm = true;
                 if (result.status === 'accepted') {
-                    ihkaLocked = false;
-                    ihkaLockReason = '';
-                    ihkaLastResult = 'Released to IHKA4 / B58 auto · RX ' + formatHexBytes(result.bytes) +
-                        (result.sessionRestored ? ' + 10 01' : '');
+                    ihkaLastResult = 'SYNC (100%) accepted · RX ' + formatHexBytes(result.bytes) +
+                        (result.sessionEscalated ? ' (ext sess)' : '');
                 } else if (result.status === 'rejected') {
-                    ihkaLocked = true;
-                    ihkaLockReason = 'StopRoutine rejected · NRC 0x' + result.nrc.toString(16).padStart(2, '0').toUpperCase() +
-                        ' (' + nrcLabel(result.nrc) + ')';
-                    ihkaLastResult = ihkaLockReason;
+                    ihkaLastResult = 'SYNC NRC 0x' + result.nrc.toString(16).padStart(2, '0').toUpperCase() +
+                        ' (' + nrcLabel(result.nrc) + ') · next command remains available';
                 } else {
-                    ihkaLocked = true;
-                    ihkaLockReason = 'StopRoutine no valid reply · ' + result.status;
-                    ihkaLastResult = ihkaLockReason;
+                    ihkaLastResult = 'SYNC no positive response (' + result.status + ') · next command remains available';
                 }
-                log.info('IHKA4 StopRoutine result: ' + JSON.stringify(result));
+                log.info('IHKA4 SYNC (100% / 0x64) result: ' + JSON.stringify(result));
             } catch (error) {
-                ihkaLocked = true;
-                ihkaLockReason = 'StopRoutine failed · press Recover';
-                ihkaLastResult = 'StopRoutine failed: ' + String(error && error.message || error);
-                log.warn('IHKA4 StopRoutine: ' + ihkaLastResult);
+                ihkaLastResult = 'SYNC failed (control remains available): ' + String(error && error.message || error);
+                log.warn('IHKA4 SYNC: ' + ihkaLastResult);
             } finally {
                 ihkaBusy = false;
                 await render();
@@ -1073,7 +938,7 @@ mgu.run({
                     ihkaActuator.setKeepAlive(true, profile, () => { render(); });
                 }
                 if (ihkaLastResult.indexOf('Discovering') === 0 || ihkaLastResult.indexOf('Blocked:') === 0) {
-                    ihkaLastResult = 'IHKA4 ready · drag scale or tap preset (16.0–28.0 °C / 0–70%)';
+                    ihkaLastResult = 'IHKA4 ready · press REAR CLIMA to activate control';
                 }
             } else if ((profile.status === 'identified' || profile.status === 'discovered') &&
                 ihkaUnit() && ihkaLastResult.indexOf('Discovering') === 0) {
@@ -1105,50 +970,41 @@ mgu.run({
         startVehicleIdentification();
         initIhkaTransport();
 
-        // In ID7 full-screen mgu-render/1 mode, page navigation lives in both
-        // the top header tabs and the OEM SelectionBar rail; hiding BTN_PAGE_PREV
-        // keeps the 1920px slim button bar unclipped for Catalog / Auto / Arm SYNC / SYNC.
+        // Full-screen ID7 mode uses zero bottom-bar buttons (all controls live on canvas)
         if (typeof ctx.hideButton === 'function') ctx.hideButton('BTN_PAGE_PREV');
 
         ui.onClick('BTN_PAGE', () => setPage(page + 1));
         ui.onClick('BTN_PAGE_PREV', () => setPage(page - 1));
-        ui.onClick('BTN_GRAB_CATALOG', runCatalogGrab);
-        ui.onClick('BTN_IHKA_ARM', armIhkaTest);
-        ui.onClick('BTN_IHKA_STOP', stopIhkaOverride);
-        ui.onClick('BTN_IHKA_SYNC', () => sendIhkaPosition('SYNC'));
         ctx.onTab((index) => { if (index !== page) setPage(index); });
         if (ctx.settings && typeof ctx.settings.onChange === 'function') {
             ctx.settings.onChange((key) => { if (key === 'theme') render(); });
         }
+
         ctx.onTouch((phase, x, y) => {
-            const activeTrack = page === 5
-                ? MGU22.LAYOUT.ihkaTrack
-                : (page === 0 ? MGU22.LAYOUT.rearTrack : null);
-            if (!activeTrack) {
-                if (ihkaTouching && phase === 3) { ihkaTouching = false; ihkaTouchPage = -1; }
+            if (page !== 0 || !ihkaArmed || !isEligibleIhka(vehicleProfile)) {
+                if (ihkaTouching && phase === 3) ihkaTouching = false;
                 return false;
             }
+            const rt = MGU22.LAYOUT.rearTrack;
             if (phase === 1) {
-                if (y < activeTrack.y - 26 || y > activeTrack.y + 24 ||
-                    x < activeTrack.left - 24 || x > activeTrack.right + 24 ||
-                    ihkaBusy || ihkaLocked) {
+                if (y < rt.boxY || y > rt.boxY + rt.boxH ||
+                    x < rt.boxX || x > rt.boxX + rt.boxW ||
+                    ihkaBusy) {
                     return false;
                 }
+                scaleRotaryEditing = false;
                 ihkaTouching = true;
-                ihkaTouchPage = page;
-                updateIhkaTemperatureFromX(x, activeTrack);
+                updateIhkaTemperatureFromX(x);
                 return true;
             }
             if (!ihkaTouching) return false;
-            const lockedTrack = ihkaTouchPage === 0 ? MGU22.LAYOUT.rearTrack : MGU22.LAYOUT.ihkaTrack;
             if (phase === 2) {
-                updateIhkaTemperatureFromX(x, lockedTrack);
+                updateIhkaTemperatureFromX(x);
                 return true;
             }
             if (phase === 3) {
-                updateIhkaTemperatureFromX(x, lockedTrack);
+                updateIhkaTemperatureFromX(x);
                 ihkaTouching = false;
-                ihkaTouchPage = -1;
                 scheduleIhkaTemperature();
                 return true;
             }
@@ -1160,7 +1016,7 @@ mgu.run({
         }
 
         ctx.loop('MAIN', 4, render);
-        render().then(() => log.info('2.5 Zone Climate 0.2.0 ready (standalone MGU22 ID7 + live IHKA4 A122/17 damper control)'))
+        render().then(() => log.info('2.5 Zone Climate ' + appVersion + ' ready (single-tab MGU22 ID7 + REAR CLIMA ARM IHKA + temporary Debug tab)'))
             .catch((error) => log.warn('first render: ' + (error && error.message || error)));
     }
 });

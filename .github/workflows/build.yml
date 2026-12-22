@@ -33,7 +33,7 @@ jobs:
         run: |
           python3 - <<'PY'
           import re, pathlib
-          for f in ["main.js","ihka_actuator.js","vehicle_profile.js","climate_state.js","climate_scale_geometry.js","catalog_grabber.js","someip_interpreter.js","mgu22_theme.js","mgu22_assets.js","kit/tools/extract_sdk.js"]:
+          for f in ["main.js","ihka_actuator.js","vehicle_profile.js","climate_state.js","climate_scale_geometry.js","catalog_grabber.js","someip_interpreter.js","mgu22_theme.js","mgu22_assets.js","kit/tools/extract_sdk.js","kit/runtime/display.js","kit/runtime/record.js","kit/runtime/mgu.js"]:
               s = pathlib.Path(f).read_text(encoding="utf-8")
               assert "?." not in s and "??" not in s and not re.search(r"catch\s*\{", s), f
           print("Node.js 8 syntax check: PASS")

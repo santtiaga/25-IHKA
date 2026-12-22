@@ -808,6 +808,10 @@ async function runInner(impl) {
         sheet(sh) { return display.openSheet(sh); },
         /** hideButton(id): leave bar button id out where the kit runs the screen (its job is on the page there). */
         hideButton(id) { display.hideButton(id); },
+        /** focusTarget(key): place iDrive controller focus on page target key (or null to clear). */
+        focusTarget(key) { display.focusTarget(key); },
+        /** focusKey(): current controller focus key ('tgt:<key>', 'tab:<i>', 'bar:<id>', or null). */
+        focusKey() { return display.focusKey || null; },
         /**
          * onScroll(fn): fn(dy) scrolls a page drawn with cv.scroll = true by dy px (+ = further down), from a
          * finger dragged on it or the controller turned while on it; returns false when already at that end.

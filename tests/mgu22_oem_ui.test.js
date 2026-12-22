@@ -80,12 +80,28 @@ const theme = MGU22.resolveTheme('mgu22_personal');
 MGU22.drawMgu22Shell(mockCanvas, theme, 'Climate · Rear zone', 'rear_seat');
 MGU22.drawSelectionRail(mockCanvas, theme, [
     { label: 'Climate', shortLabel: 'Climate', icon: 'rear_seat' },
-    { label: 'IHKA test', shortLabel: 'IHKA test', icon: 'wrench' }
+    { label: 'Debug', shortLabel: 'Debug', icon: 'wrench' }
 ], 0, () => {});
-MGU22.drawClimateChromeTile(mockCanvas, theme, 300, 360, 'ac', 'A/C', 'ON', true, theme.cold);
+MGU22.drawClimateChromeTile(mockCanvas, theme, 376, 330, 'ac', 'MAX A/C', '0% · MIN', true, theme.cold, {
+    scale: 1.5, key: 'btn_max_ac', onClick: () => {}
+});
+MGU22.drawClimateChromeTile(mockCanvas, theme, 655, 330, 'temp', 'MAX HEAT', '70% · MAX', false, theme.hot, {
+    scale: 1.5, disabled: true, key: 'btn_max_heat', onClick: () => {}
+});
 
-assert(blits.length >= 16, 'expected OEM surface & icon blits, got ' + blits.length);
-assert.strictEqual(mockCanvas.targets.length, 2, 'expected SelectionBar cv.target() hitboxes');
+assert(blits.length >= 18, 'expected OEM surface & icon blits, got ' + blits.length);
+assert.strictEqual(mockCanvas.targets.length, 3, 'expected 2 SelectionBar + 1 active chrome tile target (disabled tile omitted)');
+assert.strictEqual(mockCanvas.targets[2].key, 'btn_max_ac');
+
+// 5. Verify segmented gradient colors (cold blue -> neutral -> hot red, active vs inactive)
+const cCold = MGU22.segmentGradientColor(0, true, false);
+const cMid = MGU22.segmentGradientColor(0.5, true, false);
+const cHot = MGU22.segmentGradientColor(1, true, false);
+const cDim = MGU22.segmentGradientColor(0, false, false);
+assert(cCold[2] > cCold[0] && cCold[3] >= 230, 'cold segment must be vivid blue: ' + JSON.stringify(cCold));
+assert(cHot[0] > cHot[2] && cHot[3] >= 230, 'hot segment must be vivid red: ' + JSON.stringify(cHot));
+assert(Math.abs(cMid[0] - cMid[2]) < 40, 'mid segment must be neutral: ' + JSON.stringify(cMid));
+assert(cDim[3] < 150, 'inactive segment must be visibly dimmed: ' + JSON.stringify(cDim));
 
 // Check every surface sprite used in shell has exact uniform scale (w/gw === h/gh)
 const surf = assets.getAtlas('surfaces').sprites;
@@ -106,7 +122,9 @@ const aspectChecks = [
     ['panel_edge_h_r', 660, 2],
     ['cursor_wash', 208, 56],
     ['climate_btn_body', 162, 58],
-    ['climate_btn_rim', 162, 58]
+    ['climate_btn_rim', 162, 58],
+    ['climate_btn_body', 243, 87],
+    ['climate_btn_rim', 243, 87]
 ];
 aspectChecks.forEach((chk) => {
     const sp = surf[chk[0]];

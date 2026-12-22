@@ -91,6 +91,8 @@ function headUnit(stage, o) {
         // as mgu.js: the app's own rows at the bottom of the drawn settings
         settingsRow(row) { if (row && row.label) hu.settingsRows.push(row); },
         hideButton(id) { display.hideButton(id); },
+        focusTarget(key) { display.focusTarget(key); },
+        focusKey() { return display.focusKey || null; },
         onScroll(fn) { display.onScroll = fn; },
         onLayout(fn) { display.onLayout(fn); },
         controller: { grab(on) { display.grab(on); }, onInput(fn) { display.onCcu = fn; } },

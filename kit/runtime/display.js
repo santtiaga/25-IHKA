@@ -47,7 +47,7 @@ const { drawCredit } = require('./credits');
 const TILT = { 1: 'N', 2: 'N', 4: 'E', 5: 'E', 7: 'S', 8: 'S', 10: 'W', 11: 'W' };
 const PAGE = { w: 1600, h: 520 };
 // bar buttons that only turn pages (Next page, Previous page)
-const PAGER = ['BTN_PAGE', 'BTN_PREV'];
+const PAGER = ['BTN_PAGE', 'BTN_PREV', 'BTN_PAGE_PREV'];
 // px between the header (and the screen's bottom) and a page with no bar under it
 const PAGE_GAP = 6;
 const PRESS_MS = 480, PRESS_FPS = 30;        // a press: lit and its ring this long, drawn this often (_press)
@@ -304,10 +304,15 @@ class Display {
         const tl = this._tabList();
         const tabs = tl.tabs.length > 1 || tl.settings >= 0 ? tl.tabs.map((x, i) => ({ k: 'tab:' + i, tab: i })) : [];
         const scroll = this.pageScroll && this.onScroll ? [{ k: 'scroll', scroll: true }] : [];
-        const tgts = (this.pageTargets || []).map((q) => ({ k: 'tgt:' + q.key, tgt: q }));
+        const allTgts = (this.pageTargets || []).map((q) => ({ k: 'tgt:' + q.key, tgt: q }));
+        const firstTgts = allTgts.filter((p) => p.tgt.opts && p.tgt.opts.first);
+        const tgts = allTgts.filter((p) => !(p.tgt.opts && p.tgt.opts.first));
         const top = this.pageScroll && this.pageScroll.y != null ? this.pageScroll.y : -Infinity;
         const over = tgts.filter((p) => p.tgt.y + p.tgt.h <= top);
-        return tabs.concat(over, scroll, tgts.filter((p) => over.indexOf(p) < 0), this.buttons().map((b) => ({ k: 'bar:' + b.id, bar: b.id })));
+        const rest = tgts.filter((p) => over.indexOf(p) < 0);
+        const bar = this.buttons().map((b) => ({ k: 'bar:' + b.id, bar: b.id }));
+        if (firstTgts.length) return firstTgts.concat(over, scroll, rest, bar, tabs);
+        return tabs.concat(over, scroll, rest, bar);
     }
     /** HMI back (the controller pushed left): the app's screen closes as with the HMI's back arrow. */
     _back() {
@@ -403,28 +408,63 @@ class Display {
             if (tilt === 'W') this._sheetResult(() => this.sheet.back());
             return;
         }
+        const ring = this._ring();
+        let i = ring.findIndex((p) => p.k === this.focusKey);
+        const cur = i >= 0 ? ring[i] : null;
+        const curOpts = cur && cur.tgt && cur.tgt.opts ? cur.tgt.opts : null;
+        const editing = !!(curOpts && typeof curOpts.isEditing === 'function' && curOpts.isEditing());
+        if (editing) {
+            if (d && typeof curOpts.onStep === 'function') {
+                try { Promise.resolve(curOpts.onStep(d)).catch((e) => this.log.error('target step', e)); } catch (e) { this.log.error('target step', e); }
+                return;
+            }
+            if (press) {
+                try { Promise.resolve(cur.tgt.run()).catch((e) => this.log.error('target', e)); } catch (e) { this.log.error('target', e); }
+                this._press(cur.k);
+                return;
+            }
+            if (tilt) {
+                if (typeof curOpts.onExit === 'function') {
+                    try { Promise.resolve(curOpts.onExit()).catch((e) => this.log.error('target exit', e)); } catch (e) { this.log.error('target exit', e); }
+                }
+                if (tilt === 'W') { this._repaint(); return; }
+                const to = this._toward(tilt, here);
+                if (to) this._focus(to);
+                this._repaint();
+                return;
+            }
+            return;
+        }
         // pushed up / down / left / right: the nearest place that way; left with nothing there goes back (leaves the app)
         if (tilt) {
             const to = this._toward(tilt, here);
             if (to) { this._focus(to); this._repaint(); } else if (tilt === 'W') this._back();
             return;
         }
-        // one row of places for the knob: the header's tabs, the page's buttons and rows, the bar
-        const ring = this._ring();
-        let i = ring.findIndex((p) => p.k === this.focusKey);
+        // one row of places for the knob: first-priority controls, the page's buttons and rows, the bar, tabs
         if (d && i >= 0 && ring[i].scroll && this._scrollBy(d * 70)) return;
+        const hasFirst = !!(ring[0] && ring[0].tgt && ring[0].tgt.opts && ring[0].tgt.opts.first);
         if (d && ring.length) {
-            // the first turn lands on the page shown (or the first place there is)
+            // the first turn lands on the first-priority control, or the page shown (or the first place there is)
             const sel = this._tabList().sel;
-            i = i < 0 ? Math.max(0, ring.findIndex((p) => p.tab === sel)) : Math.max(0, Math.min(ring.length - 1, i + d));
+            i = i < 0 ? (hasFirst ? 0 : Math.max(0, ring.findIndex((p) => p.tab === sel))) : Math.max(0, Math.min(ring.length - 1, i + d));
             this._focus(ring[i]);
             this._repaint();
         }
-        if (press && i >= 0) {
-            const p = ring[i];
-            if (p.tab != null) this._openTab(p.tab);
-            else if (p.tgt) { try { Promise.resolve(p.tgt.run()).catch((e) => this.log.error('target', e)); } catch (e) { this.log.error('target', e); } this._press(p.k); }
-            else if (p.bar) this._click(p.bar);
+        if (press) {
+            if (i < 0 && ring.length) {
+                const sel = this._tabList().sel;
+                i = hasFirst ? 0 : Math.max(0, ring.findIndex((p) => p.tab === sel));
+                this._focus(ring[i]);
+                this._repaint();
+                return;
+            }
+            if (i >= 0) {
+                const p = ring[i];
+                if (p.tab != null) this._openTab(p.tab);
+                else if (p.tgt) { try { Promise.resolve(p.tgt.run()).catch((e) => this.log.error('target', e)); } catch (e) { this.log.error('target', e); } this._press(p.k); }
+                else if (p.bar) this._click(p.bar);
+            }
         }
     }
     /** A scrolling page (ctx.onScroll) moved by dy logical px; false when it was at its end already. */
@@ -445,12 +485,16 @@ class Display {
     }
     /**
      * The place nearest the controller's one in direction dir (N, S, E, W), by the places' centres: the
-     * distance that way, the sideways one counting double. Nothing focused yet: the page's tab (left: none).
+     * distance that way, the sideways one counting double. Nothing focused yet: first-priority control or page's tab (left: none).
      */
     _toward(dir, here) {
         const ring = this._ring().filter((p) => !p.scroll || this.focusKey === 'scroll');
         const cur = ring.find((p) => p.k === this.focusKey), cr = cur && this._rectOf(cur);
-        if (!cr) return dir === 'W' ? null : ring.find((p) => p.tab === here) || ring[0] || null;
+        if (!cr) {
+            if (dir === 'W') return null;
+            if (ring[0] && ring[0].tgt && ring[0].tgt.opts && ring[0].tgt.opts.first) return ring[0];
+            return ring.find((p) => p.tab === here) || ring[0] || null;
+        }
         const cx = cr.x + cr.w / 2, cy = cr.y + cr.h / 2;
         let best = null, score = Infinity;
         ring.forEach((p) => {
@@ -471,6 +515,13 @@ class Display {
         this.focusTab = p && p.tab != null ? p.tab : null;
         this.focused = p && p.bar ? p.bar : null;
         if (this.focused) this._scroll();
+    }
+    /** Move controller focus directly to page target key (or null to clear). */
+    focusTarget(key) {
+        this.focusKey = key ? 'tgt:' + key : null;
+        this.focusTab = null;
+        this.focused = null;
+        this._repaint();
     }
 
     /**
@@ -927,9 +978,10 @@ class Display {
         // the controller's mark: a white ring in a halo of the theme's colour (clear on a filled button too), the button lifted a little
         if (pt) {
             const S = t.sel || t.accent, fx = pt.x * k + pl.ox, fy = pt.y * k + pl.oy, fw = pt.w * k, fh = pt.h * k, fr = (pt.r != null ? pt.r : pt.h / 2) * k;
-            c.roundRect(fx, fy, fw, fh, fr, G.withAlpha('#ffffff', 0.08));
-            c.strokeRoundRect(fx - 8, fy - 8, fw + 16, fh + 16, fr + 8, 6, G.withAlpha(S, 0.55));
-            c.strokeRoundRect(fx - 4, fy - 4, fw + 8, fh + 8, fr + 4, 2.5, '#ffffff');
+            const editing = !!(pt.opts && typeof pt.opts.isEditing === 'function' && pt.opts.isEditing());
+            c.roundRect(fx, fy, fw, fh, fr, G.withAlpha(editing ? S : '#ffffff', editing ? 0.14 : 0.08));
+            c.strokeRoundRect(fx - 8, fy - 8, fw + 16, fh + 16, fr + 8, editing ? 8 : 6, G.withAlpha(S, editing ? 0.85 : 0.55));
+            c.strokeRoundRect(fx - 4, fy - 4, fw + 8, fh + 8, fr + 4, editing ? 3.5 : 2.5, editing ? S : '#ffffff');
         }
         // the strip's bottom edge continues under the see-through part
         c.fillRect(sx, 0, W - sx, FULL.headH, HMI.headBg);

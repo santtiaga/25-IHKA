@@ -320,11 +320,20 @@ async function waitForTarget(hu, key, maxMs) {
     }
 }
 
+function sendRotary(hu, knob, press, tilt) {
+    hu.display._ccu({
+        frontRotaryEncoderOperation: knob,
+        frontRotaryEncoderPushButton: press ? 1 : 0,
+        frontRotaryEncoderDeflection: tilt || 0
+    });
+}
+
 async function main() {
     fs.mkdirSync(OUT_DIR, { recursive: true });
     const isExternalKit = KIT_ROOT !== APP_ROOT;
-    const stageSrc = path.join(KIT_ROOT, 'apps', 'zone_climate');
-    const stageDist = path.join(KIT_ROOT, 'dist', 'zone_climate');
+    const appId = 'santtiaga_25ihka';
+    const stageSrc = path.join(KIT_ROOT, 'apps', appId);
+    const stageDist = path.join(KIT_ROOT, 'dist', appId);
     const catalogFile = path.join(OUT_DIR, 'mock_someip-interfaces.json');
     writeSampleCatalog(catalogFile);
 
@@ -340,7 +349,7 @@ async function main() {
     }
 
     console.log('[E2E] Building standalone ID7 package via kit/tools/build.py...');
-    const buildOut = execFileSync('python3', [path.join(KIT_ROOT, 'kit', 'tools', 'build.py'), '--preview-only', 'zone_climate'], {
+    const buildOut = execFileSync('python3', [path.join(KIT_ROOT, 'kit', 'tools', 'build.py'), '--preview-only', appId], {
         cwd: KIT_ROOT,
         encoding: 'utf8'
     });
@@ -348,49 +357,92 @@ async function main() {
 
     const results = [];
     try {
-        // 1. Boot ready on Page 0 (Climate · Rear zone, ID8 Personal) with real G31 LCI ECUs:
-        //    zero unsolicited 0x31 writes at startup, live control buttons active, and NO duplicate top page tabs!
-        results.push(await runScenario('01_id7_climate_personal_live_ready', stageDist, catalogFile, 'ice', async (hu, sig, tel) => {
+        // 1. Standby / Disarmed state (ARM IHKA OFF):
+        //    - Zero bottom slim bar buttons (barH() === 0)
+        //    - Only 2 side rail tabs (rail_0 Climate, rail_1 Debug), zero duplicate top tabs (only Settings)
+        //    - Displays raw cabin temperature (21.4 °C), scale inactive (touch ignored, presets disabled)
+        //    - Zero unsolicited UDS 0x31 / 0x10 / 0x3E writes at startup
+        results.push(await runScenario('01_id7_standby_raw_cabin_temp', stageDist, catalogFile, 'ice', async (hu, sig, tel) => {
             assert(tel.tasuRequests.some((r) => r.target === 0xDF && r.sid === 0x22), 'Expected functional 22 F1 50');
             assert(tel.tasuRequests.some((r) => r.target === 0x12 && r.sid === 0x22), 'Expected physical 22 F1 90 VIN');
             assert(!tel.tasuRequests.some((r) => r.sid === 0x31 || r.sid === 0x10 || r.sid === 0x3E),
-                'No unsolicited 0x31/0x10/0x3E writes before user action');
+                'No unsolicited 0x31/0x10/0x3E writes while disarmed');
+            assert.strictEqual(hu.display.buttons().length, 0, 'Expected zero bottom-bar buttons');
+            assert.strictEqual(hu.display.barH(), 0, 'Expected bottom bar height === 0');
+            assert.deepStrictEqual(hu.display._tabList().tabs, ['Settings'], 'Expected only Settings in top header');
+
             const keys = ((hu.display && hu.display.pageTargets) || []).map((t) => t.key);
-            assert(keys.indexOf('rear_p70') >= 0 && keys.indexOf('rear_stop') >= 0 && keys.indexOf('rail_5') >= 0,
-                'Expected live damper controls + side rail targets on Page 0 (found: ' + keys.join(', ') + ')');
-            const topTabs = hu.display._tabList().tabs;
-            assert.deepStrictEqual(topTabs, ['Settings'],
-                'Expected no duplicate top page tabs (only Settings in header), got: ' + JSON.stringify(topTabs));
+            assert(keys.indexOf('btn_rear_clima') >= 0, 'Expected REAR CLIMA toggle target');
+            assert(keys.indexOf('rear_scale') < 0, 'Scale must be inactive (not a target) when ARM IHKA is off');
+            assert(keys.indexOf('btn_max_ac') < 0 && keys.indexOf('btn_max_heat') < 0 && keys.indexOf('btn_sync') < 0,
+                'MAX A/C, MAX HEAT, SYNC must be disabled until REAR CLIMA is armed');
+            assert(keys.indexOf('rail_0') >= 0 && keys.indexOf('rail_1') >= 0 && keys.indexOf('rail_2') < 0,
+                'Expected exactly 2 side rail tabs (Climate + temporary Debug), got: ' + keys.join(', '));
+
+            // Touch on inactive scale must be ignored
+            assert.strictEqual(hu.display.onTouch(1, 900, 248), false, 'Inactive scale must ignore touch');
         }));
 
-        // 2. Direct live drag on Page 0 45° rear stratification scale (NO Arm click required!) -> 25.0 °C -> 31 01 A1 22 17 35
-        results.push(await runScenario('01b_id7_climate_damper_active', stageDist, catalogFile, 'ice', async (hu, sig, tel) => {
-            // MGU22.LAYOUT.rearTrack: left=360, right=1064, y=228 -> 25.0 °C = 75%
-            const x25 = Math.round(360 + (1064 - 360) * 0.75);
-            assert(hu.display.onTouch(1, x25, 228) === true, 'Expected Page 0 rear scale touch down');
-            assert(hu.display.onTouch(2, x25, 228) === true, 'Expected Page 0 rear scale touch move');
-            assert(hu.display.onTouch(3, x25, 228) === true, 'Expected Page 0 rear scale touch up');
-            await sleep(650);
+        // 2. Armed state (REAR CLIMA ON) + iDrive ZBE4 Rotary-First control on temperature scale:
+        //    - Click REAR CLIMA -> arms IHKA, activates segmented gradient scale & 3 preset buttons
+        //    - Scale MUST be element #0 (FIRST selectable element) in display._ring()!
+        //    - First rotary turn lands on tgt:rear_scale; press enters edit mode; +7 CW detents steps 21.5 -> 25.0 °C;
+        //      press confirms & immediately sends 31 01 A1 22 17 35 (53%)!
+        results.push(await runScenario('02_id7_armed_rotary_first_scale', stageDist, catalogFile, 'ice', async (hu, sig, tel) => {
+            clickCanvasTarget(hu, 'btn_rear_clima');
+            await waitForTarget(hu, 'rear_scale', 1500);
+            await hu.loopFn();
+
+            const ring = hu.display._ring();
+            assert(ring.length >= 7, 'Expected full rotary ring when armed');
+            assert.strictEqual(ring[0].k, 'tgt:rear_scale',
+                'Temperature scale MUST be the very first element in rotary ring, got: ' + ring.map((p) => p.k).join(', '));
+
+            // Initialize rotary baseline and turn 1 detent -> lands directly on tgt:rear_scale!
+            sendRotary(hu, 100, false, 0);
+            sendRotary(hu, 101, false, 0);
+            assert.strictEqual(hu.display.focusKey, 'tgt:rear_scale', 'First rotary turn must focus temperature scale');
+
+            // Press iDrive knob -> enters rotary edit mode on scale
+            sendRotary(hu, 101, true, 0);
+            sendRotary(hu, 101, false, 0);
+            await hu.loopFn();
+
+            // Rotate +7 detents CW: 21.5 °C (synced from 21.4 °C raw cabin) -> 25.0 °C (53% / 0x35)
+            sendRotary(hu, 108, false, 0);
+            await sleep(80);
+            await hu.loopFn();
+
+            // Keep edit state visible for the rendered frame OR confirm with press:
+            // Press knob to confirm -> flushes 31 01 A1 22 17 35 immediately!
+            sendRotary(hu, 108, true, 0);
+            sendRotary(hu, 108, false, 0);
+            await sleep(150);
+            await hu.loopFn();
+
             const startReq = tel.tasuRequests.find((r) => r.target === 0x78 && r.sid === 0x31 && r.data[0] === 0x01);
-            assert(startReq, 'Expected UDS 31 01 A1 22 17 XX sent to IHKA4 0x78 directly from Page 0');
+            assert(startReq, 'Expected UDS 31 01 A1 22 17 XX sent via rotary scale adjustment');
             assert.deepStrictEqual(startReq.data, [0x01, 0xA1, 0x22, 0x17, 0x35], 'Expected 25.0 °C -> 53% (0x35)');
         }));
 
-        // 3. Page 2 (System) via side rail click (rail_2) — resolved IHKA_G05 [0F2830], BDC_G05, HU_MGU, VIN WBA31BN080CF89845
-        results.push(await runScenario('04_id7_system_identified', stageDist, catalogFile, 'ice', async (hu) => {
-            clickCanvasTarget(hu, 'rail_2');
-            await sleep(80);
+        // 3. MAX A/C (0% / 16.0 °C / 0x00) & Rotary Edit Active visual check
+        results.push(await runScenario('03_id7_max_ac_0pct', stageDist, catalogFile, 'ice', async (hu, sig, tel) => {
+            clickCanvasTarget(hu, 'btn_rear_clima');
+            await waitForTarget(hu, 'btn_max_ac', 1500);
+            clickCanvasTarget(hu, 'btn_max_ac');
+            await sleep(180);
+            await hu.loopFn();
+
+            const req = tel.tasuRequests.find((r) => r.target === 0x78 && r.sid === 0x31 && r.data[0] === 0x01);
+            assert(req, 'Expected UDS 31 01 for MAX A/C');
+            assert.deepStrictEqual(req.data, [0x01, 0xA1, 0x22, 0x17, 0x00], 'MAX A/C must command 0% (0x00)');
         }));
 
-        // 4. Page 5 (IHKA service) via side rail click (rail_5) — direct 70% Warm preset + Extended Session 10 03 + 31 03 Read Result
-        results.push(await runScenario('06_id7_ihka_service_live_flow', stageDist, catalogFile, 'ice', async (hu, sig, tel) => {
-            clickCanvasTarget(hu, 'rail_5');
-            await waitForTarget(hu, 'svc_p70', 1500);
-            // Trigger 70% Warm preset (28.0 °C -> 0x46): NRC 7E -> auto 10 03 -> re-sends 31 01 -> 71 01!
-            clickCanvasTarget(hu, 'svc_p70');
-            await waitForTarget(hu, 'ihka_result', 2000);
-            // Query routine results via Read Result (31 03)
-            clickCanvasTarget(hu, 'ihka_result');
+        // 4. MAX HEAT (70% / 28.0 °C / 0x46) with Extended Session (10 03) escalation + Sport theme
+        results.push(await runScenario('04_id7_max_heat_70pct_ext_session', stageDist, catalogFile, 'm_red', async (hu, sig, tel) => {
+            clickCanvasTarget(hu, 'btn_rear_clima');
+            await waitForTarget(hu, 'btn_max_heat', 1500);
+            clickCanvasTarget(hu, 'btn_max_heat');
             await sleep(220);
             await hu.loopFn();
 
@@ -398,39 +450,70 @@ async function main() {
             assert.deepStrictEqual(seq, [
                 [0x31, [0x01, 0xA1, 0x22, 0x17, 0x46]],
                 [0x10, [0x03]],
-                [0x31, [0x01, 0xA1, 0x22, 0x17, 0x46]],
-                [0x31, [0x03, 0xA1, 0x22, 0x17]]
-            ], 'Expected exact 31 01 -> 7E -> 10 03 -> 31 01 -> 31 03 service sequence');
+                [0x31, [0x01, 0xA1, 0x22, 0x17, 0x46]]
+            ], 'MAX HEAT must command 70% (0x46) with auto 10 03 session escalation');
         }, { requireExtendedSession: true }));
 
-        // 5. Page 5 (IHKA service) — direct 35% Mid -> Stop / Auto (31 02) release + Default Session (10 01) restore
-        results.push(await runScenario('06b_id7_ihka_service_released_auto', stageDist, catalogFile, 'ice', async (hu, sig, tel) => {
-            clickCanvasTarget(hu, 'rail_5');
-            await waitForTarget(hu, 'svc_p35', 1500);
-            clickCanvasTarget(hu, 'svc_p35');
-            await waitForTarget(hu, 'ihka_stop', 2000);
-            await hu.handlers.BTN_IHKA_STOP({});
+        // 5. SYNC (100% / 0x64) -> then REAR CLIMA OFF release (31 02 + 10 01)
+        results.push(await runScenario('05_id7_sync_100pct', stageDist, catalogFile, 'ice', async (hu, sig, tel) => {
+            clickCanvasTarget(hu, 'btn_rear_clima');
+            await waitForTarget(hu, 'btn_sync', 1500);
+            clickCanvasTarget(hu, 'btn_sync');
             await sleep(220);
+            await hu.loopFn();
+
+            const syncReq = tel.tasuRequests.find((r) => r.target === 0x78 && r.sid === 0x31 && r.data[4] === 0x64);
+            assert(syncReq, 'SYNC button must send 31 01 A1 22 17 64 (100%)');
+        }));
+
+        // 6. REAR CLIMA ON -> MAX A/C -> REAR CLIMA OFF -> StopRoutine (31 02) + Default Session (10 01)
+        results.push(await runScenario('06_id7_rear_clima_release_auto', stageDist, catalogFile, 'ice', async (hu, sig, tel) => {
+            clickCanvasTarget(hu, 'btn_rear_clima');
+            await waitForTarget(hu, 'btn_max_ac', 1500);
+            clickCanvasTarget(hu, 'btn_max_ac');
+            await sleep(220);
+            clickCanvasTarget(hu, 'btn_rear_clima');
+            await sleep(260);
             await hu.loopFn();
 
             const seq = tel.tasuRequests.filter((r) => r.target === 0x78 && r.sid !== 0x3E).map((r) => [r.sid, r.data]);
             assert.deepStrictEqual(seq, [
-                [0x31, [0x01, 0xA1, 0x22, 0x17, 0x23]],
+                [0x31, [0x01, 0xA1, 0x22, 0x17, 0x00]],
                 [0x10, [0x03]],
-                [0x31, [0x01, 0xA1, 0x22, 0x17, 0x23]],
+                [0x31, [0x01, 0xA1, 0x22, 0x17, 0x00]],
                 [0x31, [0x02, 0xA1, 0x22, 0x17]],
                 [0x10, [0x01]]
-            ], 'Expected exact StopRoutine 31 02 + DefaultSession 10 01 hand-back');
+            ], 'REAR CLIMA OFF must release via 31 02 + 10 01');
+            const keys = ((hu.display && hu.display.pageTargets) || []).map((t) => t.key);
+            assert(keys.indexOf('rear_scale') < 0, 'Scale must return to inactive after REAR CLIMA OFF');
         }, { requireExtendedSession: true }));
 
-        // 6. Safety negative test: ineligible IHKA_G11 (0F21B0) MUST still block 0x31 writes
-        results.push(await runScenario('06c_id7_ihka_ineligible_blocked', stageDist, catalogFile, 'm_red', async (hu, sig, tel) => {
-            for (let k = 0; k < 5; k++) await hu.handlers.BTN_PAGE({});
-            // Drag MGU22.LAYOUT.ihkaTrack (left=324, right=1140, y=250 -> 25.0 °C)
-            const x25 = Math.round(324 + (1140 - 324) * 0.75);
-            assert(hu.display.onTouch(1, x25, 250) === true, 'Expected touch down on IHKA slider');
-            assert(hu.display.onTouch(3, x25, 250) === true, 'Expected touch up on IHKA slider');
-            await sleep(650);
+        // 7. Temporary Debug Tab (rail_1): Read Result (31 03) + Grab Catalog + UDS audit trail & SOME/IP telemetry
+        results.push(await runScenario('07_id7_debug_tab_temp', stageDist, catalogFile, 'ice', async (hu, sig, tel) => {
+            // Issue one setpoint first so the audit trail has real TX/RX frames
+            clickCanvasTarget(hu, 'btn_rear_clima');
+            await waitForTarget(hu, 'btn_max_heat', 1500);
+            clickCanvasTarget(hu, 'btn_max_heat');
+            await sleep(160);
+
+            clickCanvasTarget(hu, 'rail_1');
+            await waitForTarget(hu, 'dbg_result', 1500);
+            clickCanvasTarget(hu, 'dbg_result');
+            await sleep(160);
+            clickCanvasTarget(hu, 'dbg_catalog');
+            await sleep(160);
+            await hu.loopFn();
+
+            assert(tel.tasuRequests.some((r) => r.target === 0x78 && r.sid === 0x31 && r.data[0] === 0x03),
+                'Expected 31 03 Read Result from Debug tab');
+        }));
+
+        // 8. Safety negative test: ineligible IHKA_G11 (0F21B0) MUST block REAR CLIMA arm & all 0x31 writes
+        results.push(await runScenario('08_id7_ineligible_ecu_blocked', stageDist, catalogFile, 'm_red', async (hu, sig, tel) => {
+            const keys = ((hu.display && hu.display.pageTargets) || []).map((t) => t.key);
+            assert(keys.indexOf('btn_rear_clima') < 0, 'REAR CLIMA must be disabled on ineligible IHKA_G11');
+            assert(keys.indexOf('rear_scale') < 0, 'Scale must stay inactive on ineligible IHKA_G11');
+            assert.strictEqual(hu.display.onTouch(1, 900, 248), false, 'Touch on scale blocked for ineligible ECU');
             assert(!tel.tasuRequests.some((r) => r.sid === 0x31), 'Safety gate MUST block 0x31 for IHKA_G11 (0F21B0)');
         }, { ihkaIndexBytes: [0x0F, 0x21, 0xB0] }));
 

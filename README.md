@@ -1,6 +1,6 @@
 # 2.5 Zone Climate — Standalone BMW MGU (ID7) App
 
-Полностью автономное приложение **2.5 Zone Climate** (`v0.2.0`) для **BMW MGU iDrive 7 (`1920×720`, `mgu-render/1`, Node.js 8)** с визуальным слоем MGU22 OEM и рабочим управлением задней заслонкой стратификации (`IHKA4` `0x78` / `IHKA_G05` `0F2830`, PN `64115B3ED63` / `64115B79352`) через сервис-программу UDS `RoutineControl 0x31` (`A122/0x17`).
+Полностью автономное приложение **2.5 Zone Climate** (`v0.2.1`) для **BMW MGU iDrive 7 (`1920×720`, `mgu-render/1`, Node.js 8)** с визуальным слоем MGU22 OEM и рабочим управлением задней заслонкой стратификации (`IHKA4` `0x78` / `IHKA_G05` `0F2830`, PN `64115B3ED63` / `64115B79352`) через сервис-программу UDS `RoutineControl 0x31` (`A122/0x17`).
 
 Все зависимости рантайма, сборщика, пресобранного GPU-рендерера `mgu-renderd` и установщика на ГУ уже встроены внутри (`kit/` и `deploy/`) — сторонние репозитории не требуются.
 
@@ -20,9 +20,9 @@
 ```
 
 Сборка создаст в `dist/`:
-- `dist/mgu-custom-apps.tar.gz` и `dist/mgu-custom-apps/` — готовый установочный комплект на ГУ (`deploy-car.sh`, `mgu-app-install.sh`, `mgu-renderd`, `mgu-inputgate.so`, `extract_sdk.js`, `apps/santtiaga_25ihka@0.2.0.mgu`, проверенный `KIT_SUMS`);
-- `dist/santtiaga_25ihka@0.2.0.mgu` — пакет приложения для `mgu-app-install.sh`;
-- `dist/santtiaga_25ihka@0.2.0.tgz` — пакет формата OAP/npm.
+- `dist/mgu-custom-apps.tar.gz` и `dist/mgu-custom-apps/` — готовый установочный комплект на ГУ (`deploy-car.sh`, `mgu-app-install.sh`, `mgu-renderd`, `mgu-inputgate.so`, `extract_sdk.js`, `apps/santtiaga_25ihka@0.2.1.mgu`, проверенный `KIT_SUMS`);
+- `dist/santtiaga_25ihka@0.2.1.mgu` — пакет приложения для `mgu-app-install.sh`;
+- `dist/santtiaga_25ihka@0.2.1.tgz` — пакет формата OAP/npm.
 
 > **Как работает BMW `oap-sdk`:** проприетарный `oap-sdk` BMW не хранится в публичном репозитории. При установке на голову `mgu-app-install.sh` автоматически извлекает `oap-sdk` из штатного приложения на вашем ГУ (например, `x_call`) с помощью встроенного Node 8–совместимого `extract_sdk.js`. При желании можно заранее положить локальный `oap-sdk/` в корень репозитория (`node kit/tools/extract_sdk.js /path/to/app.js oap-sdk`) и собрать с `./build.sh --require-sdk`.
 

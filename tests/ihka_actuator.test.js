@@ -138,6 +138,9 @@ assert.strictEqual(isEligibleIhka({ status: 'identified', units: [{ address: 0x1
     assert.strictEqual(callsA[0][1], 0x31);
     assert.deepStrictEqual(callsA[0][2], [0x01, 0xA1, 0x22, 0x17, 0x23]);
     assert.strictEqual(callsA[0][5].maxRetries, 0);
+    assert(Number.isFinite(resStart.receivedAt), 'StartRoutine must expose response receive timestamp');
+    assert.strictEqual(actA.auditLog[0].receivedAt, resStart.receivedAt);
+    assert.strictEqual(actA.auditLog[0].rxHex, '71 01 A1 22 17 01 23');
 
     const resRead = await actA.requestResult(eligibleProfile);
     assert.strictEqual(resRead.status, 'accepted');
@@ -219,8 +222,24 @@ assert.strictEqual(isEligibleIhka({ status: 'identified', units: [{ address: 0x1
     assert.strictEqual(resRej.nrc, 0x22);
     assert.strictEqual(callsC.length, 1);
 
+    // Scenario D: a missing positive reply is surfaced as a timestamped timeout,
+    // without changing the transport into a permanent lockout state.
+    class MockDiagTimeout {
+        constructor() { this.p = null; this.available = true; }
+        async init() { this.p = {}; }
+        async physical() { return null; }
+    }
+    const actD = new IhkaActuator({}, { info() {}, warn() {} }, MockDiagTimeout);
+    await actD.init();
+    const resTimeout = await actD.setPosition(eligibleProfile, 22);
+    assert.strictEqual(resTimeout.status, 'timeout');
+    assert(Number.isFinite(resTimeout.receivedAt));
+    assert.strictEqual(actD.auditLog[0].rxHex, 'TIMEOUT');
+    assert.strictEqual(actD.auditLog[0].receivedAt, resTimeout.receivedAt);
+
     actA.dispose();
     actB.dispose();
     actC.dispose();
+    actD.dispose();
     console.log('IHKA actuator tests: OK');
 })().catch((error) => { console.error(error); process.exitCode = 1; });

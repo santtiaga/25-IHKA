@@ -86,7 +86,7 @@ mgu.run({
         let ihkaSyncArmed = false;
         let ihkaBusy = false;
         let ihkaLastResult = 'Discovering IHKA4 (0x78) via 22 F1 50…';
-        let ihkaOrdinaryAccepted = false;
+        let ihkaOrdinaryPositionSent = false;
         let ihkaTemperatureC = 22;
         let ihkaLocked = false;
         let ihkaLockReason = '';
@@ -550,6 +550,8 @@ mgu.run({
             cv.text(ihkaTemperatureC.toFixed(1) + ' °C', 1212, 268, 38, t.text, { font: 'bold' });
             cv.text('Flap: ' + mapped.percent + '%  ·  XX: ' + hexByte, 1212, 296, 16, t.textFocused);
             cv.text('0–70% limit · 500 ms debounce', 1212, 320, 13, t.dim);
+            cv.text('Reference position: ' + (ihkaOrdinaryPositionSent ? 'COMMAND SENT' : 'NOT SENT') +
+                ' · ACK not required', 1212, 340, 12, ihkaOrdinaryPositionSent ? t.textFocused : t.dim);
 
             // Bottom UDS service programme actions + live TX/RX audit trail (y = 346..448)
             MGU22.drawDrawerCard(cv, t, 284, 346, 1264, 102, { alpha: 0.78 });
@@ -592,7 +594,7 @@ mgu.run({
                     { key: 'ihka_result', busy: ihkaBusy || !eligible });
                 G.button(cv, t, bx2, 402, bw, bh, 'SYNC (0x64)',
                     () => sendIhkaPosition('SYNC'),
-                    { key: 'ihka_sync', busy: ihkaBusy || ihkaLocked || !eligible || !ihkaSyncArmed || !ihkaOrdinaryAccepted });
+                    { key: 'ihka_sync', busy: ihkaBusy || ihkaLocked || !eligible || !ihkaSyncArmed || !ihkaOrdinaryPositionSent });
             }
 
             MGU22.drawFooterNotice(cv, t,
@@ -813,9 +815,9 @@ mgu.run({
                 ihkaLastResult = 'Blocked: exact IHKA_G05 (0F2830) at 0x78 is required';
                 return render();
             }
-            if (!ihkaOrdinaryAccepted) {
+            if (!ihkaOrdinaryPositionSent) {
                 ihkaSyncArmed = false;
-                ihkaLastResult = 'SYNC requires an accepted 0%, 35% or 70% command first';
+                ihkaLastResult = 'SYNC requires a 0%, 35% or 70% position command first (ACK not required)';
                 return render();
             }
             ihkaSyncArmed = true;
@@ -905,12 +907,15 @@ mgu.run({
             await render();
             try {
                 const result = await ihkaActuator.setPosition(vehicleProfile, target.percent);
+                // A reference command is considered issued once the UDS transaction
+                // returns, even if the ECU's positive ACK is absent or non-standard.
+                // SYNC still requires an explicit user arm after this reference command.
+                if (isSyncReferencePosition(target.percent)) ihkaOrdinaryPositionSent = true;
                 if (result.status === 'accepted') {
                     ihkaLocked = false;
                     ihkaLockReason = '';
                     ihkaLastResult = 'Accepted · RX ' + (result.rxHex || formatHexBytes(result.bytes)) +
                         (result.sessionEscalated ? ' (ext sess)' : '');
-                    if (isSyncReferencePosition(target.percent)) ihkaOrdinaryAccepted = true;
                 } else {
                     // A missing/unexpected positive reply is telemetry, not a control lockout.
                     // Keep the slider available so the driver can issue the next setpoint.
@@ -935,10 +940,10 @@ mgu.run({
 
         async function sendIhkaPosition(position) {
             if (ihkaBusy || ihkaLocked) return;
-            if (position === 'SYNC' && (!ihkaOrdinaryAccepted || !ihkaSyncArmed)) {
+            if (position === 'SYNC' && (!ihkaOrdinaryPositionSent || !ihkaSyncArmed)) {
                 ihkaSyncArmed = false;
-                ihkaLastResult = !ihkaOrdinaryAccepted
-                    ? 'SYNC blocked: first obtain positive ACK for 0%, 35% or 70%'
+                ihkaLastResult = !ihkaOrdinaryPositionSent
+                    ? 'SYNC blocked: first send a 0%, 35% or 70% reference position (ACK not required)'
                     : 'SYNC blocked: press Arm SYNC before invoking SYNC';
                 await render();
                 return;
@@ -956,10 +961,11 @@ mgu.run({
             await render();
             try {
                 const result = await ihkaActuator.setPosition(vehicleProfile, position);
+                // Record reference-position dispatch independently of ACK parsing.
+                if (isSyncReferencePosition(position)) ihkaOrdinaryPositionSent = true;
                 if (result.status === 'accepted') {
                     ihkaLocked = false;
                     ihkaLockReason = '';
-                    if (isSyncReferencePosition(position)) ihkaOrdinaryAccepted = true;
                     ihkaLastResult = (position === 'SYNC' ? 'SYNC accepted · RX ' : 'Accepted · RX ') +
                         formatHexBytes(result.bytes);
                 } else if (result.status === 'rejected') {

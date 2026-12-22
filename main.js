@@ -65,7 +65,7 @@ const SIGNAL_LABELS = {
 mgu.run({
     async start(ctx) {
         const { ui, log, signals } = ctx;
-        const appVersion = (ctx.spec && ctx.spec.version) || '0.3.2';
+        const appVersion = (ctx.spec && ctx.spec.version) || '0.3.3';
         const state = new ClimateState();
         let page = 0;
 

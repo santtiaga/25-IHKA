@@ -5,6 +5,7 @@
       "id": "santtiaga_25ihka",
       "kind": "app",
       "path": "store",
+      "icon": "icon.png",
       "title": "2.5 Zone Climate",
       "description": "Rear climate control and IHKA diagnostics for BMW MGU",
       "mguHmi": [

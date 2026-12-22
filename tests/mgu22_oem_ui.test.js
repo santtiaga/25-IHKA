@@ -139,4 +139,15 @@ aspectChecks.forEach((chk) => {
         'non-uniform scale on ' + chk[0] + ': sx=' + sx + ' sy=' + sy);
 });
 
-console.log('mgu22_oem_ui.test.js: all checks passed (' + blits.length + ' OEM blits verified)');
+// 6. Verify custom 140x140 RGBA app tile icon (root + store copy)
+const fs = require('fs');
+const path = require('path');
+const rootIcon = fs.readFileSync(path.join(__dirname, '..', 'icon.png'));
+const storeIcon = fs.readFileSync(path.join(__dirname, '..', 'store', 'icon.png'));
+assert(rootIcon.equals(storeIcon), 'icon.png and store/icon.png must match byte-for-byte');
+assert.strictEqual(rootIcon.slice(0, 8).toString('hex'), '89504e470d0a1a0a', 'icon.png must be a valid PNG');
+assert.strictEqual(rootIcon.readUInt32BE(16), 140, 'icon.png width must be 140 px');
+assert.strictEqual(rootIcon.readUInt32BE(20), 140, 'icon.png height must be 140 px');
+assert.strictEqual(rootIcon[25], 6, 'icon.png must be RGBA (color type 6)');
+
+console.log('mgu22_oem_ui.test.js: all checks passed (' + blits.length + ' OEM blits + 140x140 RGBA icon verified)');

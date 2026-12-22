@@ -65,7 +65,7 @@ const LAYOUT = {
     H: 520,
     rail: { x: 20, y: 44, w: 220, h: 464, itemX: 28, itemW: 204, itemH: 60, itemGap: 8, topPad: 28 },
     panel: { x: 256, y: 44, w: 1320, h: 464, headerH: 60, footerY: 458, footerH: 50, padX: 28 },
-    rearTrack: { left: 348, right: 1484, y: 248, boxX: 316, boxY: 212, boxW: 1200, boxH: 86 },
+    rearTrack: { left: 324, right: 1508, y: 286, boxX: 296, boxY: 248, boxW: 1240, boxH: 88 },
     ihkaTrack: { left: 324, right: 1140, y: 250 }
 };
 
@@ -358,8 +358,10 @@ function drawSelectionBarSurface(cv, t) {
  * Layer 2 (static 7-mesh composition): OEM id8_panel_basic
  * (shadows + 3-channel tex_panel_bitmap + 275/300 corner triangles + luminous tex_edge + ClimateArea footer).
  */
-function drawPanelBasicSurface(cv, t, title, headerIcon) {
+function drawPanelBasicSurface(cv, t, title, headerIcon, opts) {
     const p = LAYOUT.panel;
+    const o = opts || {};
+    const showFooter = o.showFooter !== false;
 
     // 1. Side ambient shadows (real tex_Shadow_bitmap left/right channels, 12x116 -> 48x464)
     drawSprite(cv, 'surfaces', 'panel_shadow_l', p.x - 40, p.y, 48, p.h, withAlpha('#000000', 0.55));
@@ -400,11 +402,13 @@ function drawPanelBasicSurface(cv, t, title, headerIcon) {
         [p.x + p.w, p.y + p.h - Math.round(cornerZ * 0.6)]
     ], withAlpha(SEMANTIC.cornerR2, 0.75));
 
-    // 4. Grounded OEM ClimateArea-style footer strip (Content_Panel_ClimateArea_Panel #030613)
-    cv.fillRect(p.x + 1, p.footerY, p.w - 2, p.footerH - 1, withAlpha(SEMANTIC.climateAreaBg, 0.82));
-    cv.fillRect(p.x + 1, p.footerY, p.w - 2, 1, withAlpha(SEMANTIC.drawerE1, 0.7));
+    // 4. Optional ClimateArea footer strip (used by diagnostic Debug tab; omitted on clean Climate tab)
+    if (showFooter) {
+        cv.fillRect(p.x + 1, p.footerY, p.w - 2, p.footerH - 1, withAlpha(SEMANTIC.climateAreaBg, 0.82));
+        cv.fillRect(p.x + 1, p.footerY, p.w - 2, 1, withAlpha(SEMANTIC.drawerE1, 0.7));
+    }
 
-    // 5. Luminous OEM specular edge (fx_edge.frag + real tex_edge_bitmap)
+    // 5. Luminous OEM specular edge (fx_edge.frag + real tex_edge_bitmap — pure MGU22, no ID7 accent stripe)
     cv.fillRect(p.x, p.y, p.w, 1, withAlpha(t.edgeE6, 0.55));
     cv.fillRect(p.x, p.y + p.h - 1, p.w, 1, withAlpha(t.edgeE3, 0.5));
     // Top horizontal specular glint (330x1 -> 660x2 at scale = 2.0)
@@ -417,57 +421,44 @@ function drawPanelBasicSurface(cv, t, title, headerIcon) {
     drawSprite(cv, 'surfaces', 'panel_edge_v_g', p.x + p.w - 2, p.y, 2, p.h, withAlpha(t.edgeE6, 0.65));
     drawSprite(cv, 'surfaces', 'panel_edge_v_r', p.x + p.w - 2, p.y, 2, p.h, withAlpha(t.edgeE2, 0.75));
 
-    // 6. Subtle slanted OEM My Mode top-left accent ribbon
-    cv.quad([
-        [p.x, p.y],
-        [p.x + 152, p.y],
-        [p.x + 142, p.y + 4],
-        [p.x, p.y + 4]
-    ], t.accent2);
-
-    // 7. Header title + OEM AssetDB icon + My Mode badge + divider hairline
+    // 6. Clean MGU22 LT_Titlebar_Regular header (icon + title + subtle hairline; no theme badge)
     let tx = p.x + p.padX;
     if (headerIcon) {
-        drawIcon(cv, headerIcon, tx + 16, p.y + 33, 30, t.accent2);
+        drawIcon(cv, headerIcon, tx + 16, p.y + 33, 28, withAlpha(t.cursorA0 || t.text, 0.92));
         tx += 42;
     }
     if (title) {
         cv.text(String(title), tx, p.y + 42, 26, t.text, { font: 'bold' });
     }
-    // Right-aligned My Mode tag
-    const modeW = 148;
-    const mx = p.x + p.w - p.padX - modeW;
-    cv.roundRect(mx, p.y + 18, modeW, 28, 4, withAlpha(t.stageB2, 0.28));
-    cv.strokeRoundRect(mx, p.y + 18, modeW, 28, 4, 1, withAlpha(t.edgeE7, 0.55));
-    cv.fillRect(mx, p.y + 18, 3, 28, t.accent2);
-    cv.text('ID8 · ' + t.modeLabel, mx + 12, p.y + 37, 13, t.textPrimary, { font: 'bold', spacing: 0.7 });
-
-    cv.fillRect(p.x + p.padX, p.y + p.headerH, p.w - p.padX * 2, 1, withAlpha(t.edgeE6, 0.45));
+    cv.fillRect(p.x + p.padX, p.y + p.headerH, p.w - p.padX * 2, 1, withAlpha(t.edgeE6, 0.34));
 }
 
 /**
  * Draw the entire static MGU22 shell (StageBackground + SelectionBar surface + PanelBasic),
  * cached in a GPU FBO layer via G.layer() when running on the kit Recorder!
  */
-function drawMgu22Shell(cv, t, title, headerIcon) {
-    const key = ['mgu22_shell_v2', t.key, title || '', headerIcon || ''].join('|');
+function drawMgu22Shell(cv, t, title, headerIcon, opts) {
+    const o = opts || {};
+    const showFooter = o.showFooter !== false;
+    const key = ['mgu22_shell_v3', t.key, title || '', headerIcon || '', showFooter ? 'f1' : 'f0'].join('|');
     if (cv && cv.recording && gaugesMod && typeof gaugesMod.layer === 'function') {
         const L = gaugesMod.layer(key, LAYOUT.W, LAYOUT.H, (lc) => {
             drawStageBackground(lc, t);
             drawSelectionBarSurface(lc, t);
-            drawPanelBasicSurface(lc, t, title, headerIcon);
+            drawPanelBasicSurface(lc, t, title, headerIcon, o);
         }, cv.textScale);
         cv.blit(L, 0, 0);
         return;
     }
     drawStageBackground(cv, t);
     drawSelectionBarSurface(cv, t);
-    drawPanelBasicSurface(cv, t, title, headerIcon);
+    drawPanelBasicSurface(cv, t, title, headerIcon, o);
 }
 
 /**
  * Draw the interactive OEM SelectionBar items along the left rail.
- * Each tile gets a cv.target() hitbox for both touch and rotary-controller selection.
+ * Matches native MGU22 id8_panel_selectionbar + id8_cursor: luminous left CursorA0/CursorL bar
+ * and soft cursor_wash without a closed rectangular border.
  */
 function drawSelectionRail(cv, t, items, activeIndex, onSelect) {
     const r = LAYOUT.rail;
@@ -477,21 +468,19 @@ function drawSelectionRail(cv, t, items, activeIndex, onSelect) {
         const on = i === activeIndex;
         if (on) {
             // OEM cursor glow (cursor_wash 52x14 -> 208x56 at scale = 4.0)
-            drawSprite(cv, 'surfaces', 'cursor_wash', r.itemX - 2, y + 2, 208, 56, withAlpha(t.cursorA2, 0.58));
-            drawSprite(cv, 'surfaces', 'cursor_wash', r.itemX - 2, y + 2, 208, 56, withAlpha(t.cursorA1, 0.28));
-            // Crisp OEM cursor edge bar (Content_CursorA0 / Content_CursorL)
-            cv.roundRect(r.itemX, y + 4, 4, r.itemH - 8, 2, t.cursorA0);
-            cv.fillRect(r.itemX, y + 10, 2, r.itemH - 20, t.cursorL);
-            cv.strokeRoundRect(r.itemX, y + 2, r.itemW, r.itemH - 4, 4, 1, withAlpha(t.cursorA1, 0.52));
+            drawSprite(cv, 'surfaces', 'cursor_wash', r.itemX - 2, y + 2, 208, 56, withAlpha(t.cursorA2, 0.56));
+            drawSprite(cv, 'surfaces', 'cursor_wash', r.itemX - 2, y + 2, 208, 56, withAlpha(t.cursorA1, 0.26));
+            // Crisp OEM vertical cursor edge bar (Content_CursorA0 / Content_CursorL)
+            cv.roundRect(r.itemX, y + 6, 4, r.itemH - 12, 2, t.cursorA0);
+            cv.fillRect(r.itemX, y + 12, 2, r.itemH - 24, t.cursorL);
         } else {
-            cv.roundRect(r.itemX, y + 2, r.itemW, r.itemH - 4, 4, withAlpha('#ffffff', 0.025));
             if (i < items.length - 1) {
-                cv.fillRect(r.itemX + 12, y + r.itemH + 3, r.itemW - 24, 1, withAlpha(t.edgeE6, 0.22));
+                cv.fillRect(r.itemX + 12, y + r.itemH + 3, r.itemW - 24, 1, withAlpha(t.edgeE6, 0.18));
             }
         }
-        drawIcon(cv, it.icon, r.itemX + 28, y + r.itemH / 2, 30, on ? t.text : withAlpha(t.dim, 0.85));
-        cv.text(String(it.shortLabel || it.label), r.itemX + 52, y + r.itemH / 2 + 6, 17,
-            on ? t.text : t.dim, { font: on ? 'bold' : 'label' });
+        drawIcon(cv, it.icon, r.itemX + 28, y + r.itemH / 2, 28, on ? t.text : withAlpha(SEMANTIC.inactive, 0.85));
+        cv.text(String(it.shortLabel || it.label), r.itemX + 52, y + r.itemH / 2 + 6, 18,
+            on ? t.text : SEMANTIC.climateSmall, { font: on ? 'bold' : 'label' });
         if (onSelect && cv && typeof cv.target === 'function') {
             cv.target(r.itemX, y + 2, r.itemW, r.itemH - 4, () => onSelect(i), 'rail_' + i, 4);
         }
@@ -560,9 +549,13 @@ function segmentGradientColor(fraction, active, selected) {
 }
 
 /**
- * OEM Climate drawer trapezoid chrome pill using real decoded
- * climatecontrol_button_selected.png (162x58 native mask, uniformly scaled by opts.scale).
- * Supports interactive touch + iDrive rotary targeting via opts.{onClick, key, disabled, scale, targetOpts}.
+ * OEM Climate trapezoid chrome button using real decoded MGU22
+ * climatecontrol_button_selected.png (162x58 -> 243x87 at scale=1.5).
+ * Matches native MGU22 states:
+ *   - disabled: faint edge silhouette + inactive_C1 (#84969c) text
+ *   - idle (OFF): dark hollow trapezoid with metallic silver top edge (climatecontrol_button.png)
+ *   - active (ON): luminous downward light cone + glowing CursorA0 crown (climatecontrol_button_selected.png)
+ * When `value` is omitted/empty, renders native single-row centered OEM label (with optional icon).
  */
 function drawClimateChromeTile(cv, t, x, y, iconName, label, value, active, accentColor, opts) {
     const o = opts || {};
@@ -570,30 +563,63 @@ function drawClimateChromeTile(cv, t, x, y, iconName, label, value, active, acce
     const disabled = !!o.disabled;
     const w = Math.round(162 * scale);
     const h = Math.round(58 * scale);
-    const tint = disabled ? SEMANTIC.drawerB2 : (active ? (accentColor || t.accent) : SEMANTIC.drawerE4);
-    const bodyAlpha = disabled ? 0.24 : (active ? 0.76 : 0.44);
-    const rimColor = disabled ? SEMANTIC.drawerE1 : (active ? t.cursorA0 : SEMANTIC.drawerE2);
-    const rimAlpha = disabled ? 0.30 : (active ? 0.98 : 0.68);
-    drawSprite(cv, 'surfaces', 'climate_btn_body', x, y, w, h, withAlpha(tint, bodyAlpha));
-    drawSprite(cv, 'surfaces', 'climate_btn_rim', x, y, w, h, withAlpha(rimColor, rimAlpha));
 
-    const iconCx = x + Math.round(44 * scale);
-    const iconCy = y + Math.round(31 * scale);
-    const iconSz = Math.round(24 * scale);
-    const iconCol = disabled ? withAlpha(t.off, 0.72) : (active ? t.text : SEMANTIC.climateSmall);
-    if (iconName) {
-        drawIcon(cv, iconName, iconCx, iconCy, iconSz, iconCol);
+    if (active && !disabled) {
+        const tint = accentColor || t.cursorA1 || t.accent;
+        drawSprite(cv, 'surfaces', 'climate_btn_body', x, y, w, h, withAlpha(tint, 0.78));
+        drawSprite(cv, 'surfaces', 'climate_btn_rim', x, y, w, h, withAlpha(t.cursorA0, 1.0));
+        // Subtle luminous indicator bar along the trapezoid top crown
+        const crownW = Math.round(w * 0.44);
+        cv.roundRect(x + Math.round((w - crownW) / 2), y + 2, crownW, 3, 1.5, t.cursorA0);
+    } else if (disabled) {
+        drawSprite(cv, 'surfaces', 'climate_btn_rim', x, y, w, h, withAlpha(SEMANTIC.drawerE1, 0.24));
+    } else {
+        // Native idle MGU22 climate button: subtle dark glass interior + crisp metallic rim
+        drawSprite(cv, 'surfaces', 'climate_btn_body', x, y, w, h, withAlpha(SEMANTIC.drawerE4, 0.12));
+        drawSprite(cv, 'surfaces', 'climate_btn_rim', x, y, w, h, withAlpha(SEMANTIC.drawerE2, 0.70));
     }
 
-    const tx = x + Math.round(62 * scale);
-    const titleSize = scale > 1.2 ? 16 : 11;
-    const subSize = scale > 1.2 ? 13 : 14;
-    const titleY = y + Math.round(27 * scale);
-    const subY = y + Math.round(44 * scale);
-    const titleCol = disabled ? t.off : (active ? t.text : t.textFocused);
-    const subCol = disabled ? withAlpha(t.off, 0.8) : (active ? t.cursorA0 : SEMANTIC.climateSmall);
-    cv.text(String(label).toUpperCase(), tx, titleY, titleSize, titleCol, { font: 'bold', spacing: 0.5 });
-    if (value !== null && value !== undefined && String(value) !== '') {
+    const hasSub = value !== null && value !== undefined && String(value) !== '';
+    const titleStr = String(label).toUpperCase();
+
+    if (!hasSub) {
+        const fontSize = scale > 1.2 ? 19 : 13;
+        const textOpts = { font: 'bold', spacing: 0.6 };
+        const textCol = disabled ? withAlpha(SEMANTIC.inactive, 0.52) : (active ? t.text : '#dce5ee');
+        const centerY = y + Math.round(h * 0.56);
+        const baselineY = centerY + Math.round(fontSize * 0.36);
+
+        if (iconName) {
+            const iconSz = Math.round(20 * scale);
+            const gap = Math.round(8 * scale);
+            const tw = (cv && typeof cv.textWidth === 'function')
+                ? cv.textWidth(titleStr, fontSize, textOpts)
+                : titleStr.length * fontSize * 0.62;
+            const totalW = iconSz + gap + tw;
+            const startX = x + Math.round((w - totalW) / 2);
+            const iconCol = disabled ? withAlpha(SEMANTIC.inactive, 0.48) : (active ? t.text : SEMANTIC.climateSmall);
+            drawIcon(cv, iconName, startX + Math.round(iconSz / 2), centerY, iconSz, iconCol);
+            cv.text(titleStr, startX + iconSz + gap, baselineY, fontSize, textCol, textOpts);
+        } else {
+            cv.text(titleStr, x + Math.round(w / 2), baselineY, fontSize, textCol,
+                Object.assign({ align: 'center' }, textOpts));
+        }
+    } else {
+        const iconCx = x + Math.round(44 * scale);
+        const iconCy = y + Math.round(31 * scale);
+        const iconSz = Math.round(24 * scale);
+        const iconCol = disabled ? withAlpha(SEMANTIC.inactive, 0.6) : (active ? t.text : SEMANTIC.climateSmall);
+        if (iconName) {
+            drawIcon(cv, iconName, iconCx, iconCy, iconSz, iconCol);
+        }
+        const tx = x + Math.round(62 * scale);
+        const titleSize = scale > 1.2 ? 16 : 11;
+        const subSize = scale > 1.2 ? 13 : 14;
+        const titleY = y + Math.round(27 * scale);
+        const subY = y + Math.round(44 * scale);
+        const titleCol = disabled ? SEMANTIC.inactive : (active ? t.text : t.textFocused);
+        const subCol = disabled ? withAlpha(SEMANTIC.inactive, 0.7) : (active ? t.cursorA0 : SEMANTIC.climateSmall);
+        cv.text(titleStr, tx, titleY, titleSize, titleCol, { font: 'bold', spacing: 0.5 });
         cv.text(String(value), tx, subY, subSize, subCol, { font: active ? 'bold' : 'label' });
     }
 

@@ -380,7 +380,7 @@ async function main() {
                 'Expected exactly 2 side rail tabs (Climate + temporary Debug), got: ' + keys.join(', '));
 
             // Touch on inactive scale must be ignored
-            assert.strictEqual(hu.display.onTouch(1, 900, 248), false, 'Inactive scale must ignore touch');
+            assert.strictEqual(hu.display.onTouch(1, 900, 286), false, 'Inactive scale must ignore touch');
         }));
 
         // 2. Armed state (REAR CLIMA ON) + iDrive ZBE4 Rotary-First control on temperature scale:
@@ -513,7 +513,7 @@ async function main() {
             const keys = ((hu.display && hu.display.pageTargets) || []).map((t) => t.key);
             assert(keys.indexOf('btn_rear_clima') < 0, 'REAR CLIMA must be disabled on ineligible IHKA_G11');
             assert(keys.indexOf('rear_scale') < 0, 'Scale must stay inactive on ineligible IHKA_G11');
-            assert.strictEqual(hu.display.onTouch(1, 900, 248), false, 'Touch on scale blocked for ineligible ECU');
+            assert.strictEqual(hu.display.onTouch(1, 900, 286), false, 'Touch on scale blocked for ineligible ECU');
             assert(!tel.tasuRequests.some((r) => r.sid === 0x31), 'Safety gate MUST block 0x31 for IHKA_G11 (0F21B0)');
         }, { ihkaIndexBytes: [0x0F, 0x21, 0xB0] }));
 

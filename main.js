@@ -201,104 +201,48 @@ mgu.run({
             return pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds()) + '.' + pad(d.getMilliseconds(), 3);
         }
 
-        function climateStatusPill(snap, eligible, mapped) {
-            if (ihkaBusy) return { text: 'APPLYING…', status: 'warning', icon: 'wrench' };
-            if (!eligible) {
-                return ihkaUnit()
-                    ? { text: 'ECU INELIGIBLE', status: 'warning', icon: 'lock' }
-                    : { text: 'SCANNING ECU…', status: 'waiting', icon: 'lock' };
-            }
-            if (!ihkaArmed) return { text: 'AUTO · STANDBY', status: 'waiting', icon: 'lock' };
-            if (ihkaSyncSelected) return { text: 'SYNC · 100%', status: 'accent', icon: 'sync' };
-            if (ihkaLastTargetPercent === 0 || (snap.overrideActive && snap.lastRequestedPosition === 0)) {
-                return { text: 'MAX A/C · 0%', status: 'accent', icon: 'ac' };
-            }
-            if (ihkaLastTargetPercent === 70 || (snap.overrideActive && snap.lastRequestedPosition === 70)) {
-                return { text: 'MAX HEAT · 70%', status: 'error', icon: 'temp' };
-            }
-            if (snap.overrideActive && typeof snap.lastRequestedPosition === 'number') {
-                return { text: 'HOLD · ' + snap.lastRequestedPosition + '%', status: 'available', icon: 'wrench' };
-            }
-            return { text: 'REAR CLIMA · ' + mapped.percent + '%', status: 'available', icon: 'rear_seat' };
-        }
-
         function drawClimateMain(cv, t) {
-            MGU22.drawMgu22Shell(cv, t, 'Climate · Rear zone', 'rear_seat');
-            const snap = ihkaActuator.getSnapshot();
+            MGU22.drawMgu22Shell(cv, t, 'Rear climate', 'rear_seat', { showFooter: false });
             const unit = ihkaUnit();
             const eligible = isEligibleIhka(vehicleProfile);
             const scaleActive = ihkaArmed && eligible;
-            const mapped = temperatureToPosition(ihkaTemperatureC);
             const rawCabinNum = cabinTemperatureC();
-            const pill = climateStatusPill(snap, eligible, mapped);
 
-            // Single full-width OEM Climate Drawer Card (x=284..1548, y=118..444)
-            const cardX = 284, cardY = 118, cardW = 1264, cardH = 326;
-            MGU22.drawDrawerCard(cv, t, cardX, cardY, cardW, cardH, {
-                glow: true,
-                highlight: scaleActive || snap.overrideActive
-            });
+            // Subtle ambient top wash directly on PanelBasic glass (no nested box-in-box border)
+            MGU22.drawSprite(cv, 'surfaces', 'card_glow_top', 596, 106, 640, 64,
+                withAlpha(scaleActive ? t.stageB5 : MGU22.SEMANTIC.drawerE1, scaleActive ? 0.18 : 0.08));
 
-            // Top row: Big Temperature Readout (replaces old "Rear climate control..." title!)
-            // When ARM IHKA (REAR CLIMA) is inactive -> displays raw cabin temperature.
-            // When ARM IHKA (REAR CLIMA) is active   -> displays scale setpoint temperature.
-            const contextLabel = scaleActive
-                ? (ihkaSyncSelected ? 'REAR CLIMATE · SYNC 100% (0x64)' : 'REAR CLIMATE · SETPOINT')
-                : 'RAW CABIN TEMPERATURE · STANDBY';
-            MGU22.drawSectionLabel(cv, t, cardX + 32, cardY + 24, contextLabel);
-
-            const bigTempText = scaleActive
-                ? (ihkaTemperatureC.toFixed(1) + ' °C')
-                : cabinTemperatureDisplay();
-            cv.text(bigTempText, cardX + 32, cardY + 76, 50,
-                scaleActive ? t.text : withAlpha(t.text, 0.84), { font: 'bold' });
-
-            const tempSubX = cardX + 272;
-            if (scaleActive) {
-                const detailText = ihkaSyncSelected
-                    ? 'Damper 100% (SYNC · 0x64)'
-                    : ('Damper ' + mapped.percent + '%');
-                const detailCol = ihkaSyncSelected ? t.accent
-                    : mapped.percent === 0 ? t.cold
-                    : mapped.percent === 70 ? t.hot
-                    : t.textFocused;
-                cv.text(detailText, tempSubX, cardY + 62, 20, detailCol, { font: 'bold' });
-                const subNote = ihkaBusy
-                    ? 'Sending UDS command to IHKA4…'
-                    : (scaleRotaryEditing ? 'Rotary adjust active · turn knob to change' : 'Active rear control · drag scale or use iDrive');
-                cv.text(subNote, tempSubX, cardY + 82, 14, scaleRotaryEditing ? t.sel : t.dim);
-            } else {
-                const subTitle = eligible
-                    ? 'Scale inactive · Automatic IHKA4 / B58 mode'
-                    : unit
-                        ? 'Blocked · Requires IHKA_G05 (0F2830) at 0x78'
-                        : 'Discovering IHKA4 (0x78) via read-only 22 F1 50…';
-                cv.text(subTitle, tempSubX, cardY + 62, 18, eligible ? t.dim : t.warn, { font: 'bold' });
-                cv.text(eligible ? 'Press REAR CLIMA below to activate control' : 'Read-only monitoring active',
-                    tempSubX, cardY + 82, 14, withAlpha(t.dim, 0.85));
-            }
-
-            MGU22.drawStatusPill(cv, t, cardX + cardW - 266, cardY + 24, 234, pill.text, pill.status, pill.icon);
-
-            // Middle row: Segmented 45-degree parallelogram temperature scale
-            // - NO "-" or "+" icons/caps at ends
-            // - NO lower gradient bar
-            // - Cold -> Neutral -> Hot gradient applied directly onto the upper 25 segments
-            // - FIRST selectable element in iDrive rotary focus ring when active!
+            // Temperature hero block (native MGU22 Global_FontSize_ClimateTemp hierarchy)
+            // Single clean label "Temperature" in Sentence case; displays raw cabin temperature
+            // when REAR CLIMA (ARM IHKA) is inactive, or scale setpoint when active.
             const rt = MGU22.LAYOUT.rearTrack;
+            cv.text('Temperature', rt.left, 146, 19, MGU22.SEMANTIC.climateSmall, { font: 'label' });
+
+            const tempNumText = scaleActive
+                ? ihkaTemperatureC.toFixed(1)
+                : (rawCabinNum !== null ? rawCabinNum.toFixed(1) : '--.-');
+            const numSize = 64;
+            const numColor = scaleActive ? t.text : withAlpha(t.text, 0.84);
+            const numW = cv.text(tempNumText, rt.left, 214, numSize, numColor, { font: 'bold' });
+            cv.text('°C', rt.left + (numW || 136) + 10, 214, 30,
+                withAlpha(t.text, scaleActive ? 0.78 : 0.56), { font: 'label' });
+
+            // Segmented 45-degree parallelogram temperature scale (ID8_2_Content_Climate_Slider_Grid)
+            // - NO "-" / "+" caps, NO lower bar, NO centered readout under scale
+            // - Cold -> Neutral -> Hot gradient painted directly on the 25 upper segments
+            // - FIRST selectable element in iDrive rotary focus ring when REAR CLIMA is active
             const left = rt.left, right = rt.right, y = rt.y;
             const totalWidth = right - left;
-            const scaleFocused = currentFocusKey() === 'tgt:rear_scale';
 
-            cv.roundRect(rt.boxX, rt.boxY, rt.boxW, rt.boxH, 10,
-                withAlpha(MGU22.SEMANTIC.sliderGrid, scaleActive ? 0.88 : 0.56));
-            cv.strokeRoundRect(rt.boxX, rt.boxY, rt.boxW, rt.boxH, 10, scaleRotaryEditing ? 2 : 1,
-                scaleRotaryEditing ? t.sel
-                    : withAlpha(scaleActive ? t.edgeE7 : MGU22.SEMANTIC.drawerE1, scaleActive ? 0.82 : 0.45));
+            cv.roundRect(rt.boxX, rt.boxY, rt.boxW, rt.boxH, 8,
+                withAlpha(MGU22.SEMANTIC.sliderGrid, scaleActive ? 0.58 : 0.34));
+            cv.fillRect(rt.boxX + 16, rt.boxY, rt.boxW - 32, 1,
+                withAlpha(MGU22.SEMANTIC.drawerE2, scaleActive ? 0.24 : 0.10));
+            if (scaleRotaryEditing) {
+                cv.strokeRoundRect(rt.boxX, rt.boxY, rt.boxW, rt.boxH, 8, 1.5, withAlpha(t.sel, 0.88));
+            }
 
-            // Pointer position:
-            // - Armed: setpoint on 16.0..28.0 °C
-            // - Disarmed: current raw cabin temperature (clamped to 16.0..28.0 °C)
+            // Pointer position: setpoint when armed, current raw cabin temperature when inactive
             let displayFraction = 0.5;
             let selectedIndex = -1;
             if (scaleActive) {
@@ -310,7 +254,7 @@ mgu.run({
                 selectedIndex = Math.round(displayFraction * (TEMP_POSITIONS - 1));
             }
 
-            const segHeight = 12;
+            const segHeight = 14;
             const marks = temperatureTickPolygons({
                 left: left,
                 right: right,
@@ -325,45 +269,31 @@ mgu.run({
                 const segColor = MGU22.segmentGradientColor(frac, scaleActive, scaleActive && idx === selectedIndex);
                 cv.quad(marks[idx], segColor);
             }
-            cv.fillRect(left, y + segHeight + 1, totalWidth, 1, withAlpha('#0a0e14', 0.8));
+            cv.fillRect(left, y + segHeight + 1, totalWidth, 1, withAlpha('#060a10', 0.72));
 
-            // OEM triangular pointer positioned above the segmented gradient bar
+            // Analytic anti-aliased OEM vector pointer (convex quad, zero jagged stair-stepping)
             const markerX = left + totalWidth * displayFraction;
-            const markerTop = y - 16;
-            const markerWidth = 32;
-            const markerHeight = 12;
+            const markerTop = y - 18;
+            const markerBottom = y - 5;
             const pointerColor = scaleActive
                 ? (scaleRotaryEditing ? t.sel : t.cursorA0)
-                : withAlpha(MGU22.SEMANTIC.climateFrame4, 0.72);
-            for (let row = 0; row < markerHeight; row++) {
-                const inset = Math.min(row, Math.floor((markerWidth - 1) / 2));
-                cv.fillRect(Math.round(markerX - markerWidth / 2 + inset), markerTop + row,
-                    markerWidth - inset * 2, 1, pointerColor);
-            }
-            cv.fillRect(Math.round(markerX) - 1, markerTop + 2, 2, 7,
-                scaleActive ? MGU22.SEMANTIC.climateFrame3 : MGU22.SEMANTIC.sliderGrid);
+                : withAlpha(MGU22.SEMANTIC.climateFrame4, 0.74);
+            cv.quad([
+                [markerX - 13, markerTop],
+                [markerX + 13, markerTop],
+                [markerX + 1.2, markerBottom],
+                [markerX - 1.2, markerBottom]
+            ], pointerColor);
 
-            // Clean scale range labels + rotary hint (no +/- caps)
-            cv.text('16 °C', left, rt.boxY + rt.boxH - 12, 14,
-                scaleActive ? t.cold : withAlpha(t.cold, 0.48), { font: 'bold' });
-            const scaleCenterHint = !scaleActive
-                ? (rawCabinNum !== null
-                    ? ('CABIN ' + rawCabinNum.toFixed(1) + ' °C · SCALE INACTIVE')
-                    : 'SCALE INACTIVE · PRESS REAR CLIMA TO ENABLE')
-                : scaleRotaryEditing
-                    ? 'TURN iDrive KNOB · PRESS TO CONFIRM'
-                    : scaleFocused
-                        ? 'PRESS iDrive KNOB OR DRAG TO ADJUST'
-                        : (ihkaTemperatureC.toFixed(1) + ' °C · ' + (ihkaSyncSelected ? 'SYNC 100%' : mapped.percent + '%'));
-            cv.text(scaleCenterHint, (left + right) / 2, rt.boxY + rt.boxH - 12, 14,
-                scaleRotaryEditing ? t.sel : (scaleActive ? t.textFocused : t.dim),
-                { align: 'center', font: 'bold', spacing: 0.4 });
-            cv.text('28 °C', right, rt.boxY + rt.boxH - 12, 14,
-                scaleActive ? t.hot : withAlpha(t.hot, 0.48), { align: 'right', font: 'bold' });
+            // Minimal scale range endpoints only (no centered text under scale)
+            cv.text('16 °C', left, rt.boxY + rt.boxH - 11, 14,
+                scaleActive ? withAlpha(t.cold, 0.92) : withAlpha(MGU22.SEMANTIC.inactive, 0.62), { font: 'bold' });
+            cv.text('28 °C', right, rt.boxY + rt.boxH - 11, 14,
+                scaleActive ? withAlpha(t.hot, 0.92) : withAlpha(MGU22.SEMANTIC.inactive, 0.62), { align: 'right', font: 'bold' });
 
             // Register temperature scale as FIRST selectable element in iDrive rotary ring when active
             if (scaleActive && cv && typeof cv.target === 'function') {
-                cv.target(rt.boxX, rt.boxY, rt.boxW, rt.boxH, toggleScaleRotaryEdit, 'rear_scale', 10, {
+                cv.target(rt.boxX, rt.boxY, rt.boxW, rt.boxH, toggleScaleRotaryEdit, 'rear_scale', 8, {
                     first: true,
                     onStep: stepIhkaTemperatureRotary,
                     onExit: exitScaleRotaryEdit,
@@ -371,16 +301,17 @@ mgu.run({
                 });
             }
 
-            // Bottom row: 4 Interactive OEM Chrome Trapezoid Action Buttons (243x87, exact 1.5x uniform scale)
-            // 1. MAX A/C    -> 0% damper (min temp 16.0 °C)
-            // 2. MAX HEAT   -> 70% damper (max temp 28.0 °C)
-            // 3. SYNC       -> 100% damper (0x64)
-            // 4. REAR CLIMA -> toggle ARM IHKA takeover ON/OFF
+            // Native MGU22 LT_StripLine_Regular hairline above the 4 climate buttons
+            cv.fillRect(left, 356, totalWidth, 1, withAlpha(MGU22.SEMANTIC.drawerE1, 0.42));
+
+            // 4 Native MGU22 Chrome Trapezoid Buttons (243x87 = exact OEM climatecontrol_button_selected.png size)
+            // Single clean label per button (no damper percentages, no duplicated text-icons)
             const tileScale = 1.5;
             const tileW = Math.round(162 * tileScale); // 243
-            const tileGap = 36;
-            const tileY = cardY + 212;                 // y = 330..417
-            const tileStartX = cardX + Math.round((cardW - (4 * tileW + 3 * tileGap)) / 2); // 376
+            const tileGap = 40;
+            const tileY = 382;                         // y = 382..469
+            const p = MGU22.LAYOUT.panel;
+            const tileStartX = p.x + Math.round((p.w - (4 * tileW + 3 * tileGap)) / 2); // 370
 
             const presetsDisabled = !scaleActive;
             const maxAcActive = scaleActive && !ihkaSyncSelected && ihkaLastTargetPercent === 0;
@@ -389,7 +320,7 @@ mgu.run({
             const rearClimaDisabled = !ihkaArmed && !eligible;
 
             MGU22.drawClimateChromeTile(cv, t, tileStartX, tileY,
-                'ac', 'MAX A/C', maxAcActive ? 'ACTIVE · 0%' : '0% · MIN',
+                null, 'MAX A/C', '',
                 maxAcActive, t.cold, {
                     scale: tileScale,
                     disabled: presetsDisabled,
@@ -398,7 +329,7 @@ mgu.run({
                 });
 
             MGU22.drawClimateChromeTile(cv, t, tileStartX + (tileW + tileGap), tileY,
-                'temp', 'MAX HEAT', maxHeatActive ? 'ACTIVE · 70%' : '70% · MAX',
+                null, 'MAX HEAT', '',
                 maxHeatActive, t.hot, {
                     scale: tileScale,
                     disabled: presetsDisabled,
@@ -407,8 +338,8 @@ mgu.run({
                 });
 
             MGU22.drawClimateChromeTile(cv, t, tileStartX + 2 * (tileW + tileGap), tileY,
-                'sync', 'SYNC', syncActive ? 'ACTIVE · 100%' : '100% · SYNC',
-                syncActive, t.accent, {
+                null, 'SYNC', '',
+                syncActive, t.textFocused, {
                     scale: tileScale,
                     disabled: presetsDisabled,
                     key: 'btn_sync',
@@ -416,9 +347,8 @@ mgu.run({
                 });
 
             MGU22.drawClimateChromeTile(cv, t, tileStartX + 3 * (tileW + tileGap), tileY,
-                'rear_seat', 'REAR CLIMA',
-                ihkaArmed ? 'ON · ACTIVE' : (eligible ? 'OFF · AUTO' : 'LOCKED'),
-                ihkaArmed, t.ok, {
+                'rear_seat', 'REAR CLIMA', '',
+                ihkaArmed, t.cursorA1, {
                     scale: tileScale,
                     disabled: rearClimaDisabled,
                     key: 'btn_rear_clima',
@@ -426,19 +356,11 @@ mgu.run({
                     targetOpts: !scaleActive ? { first: true } : null
                 });
 
-            // Clean driver-facing footer line (raw UDS hex & telemetry live on the temporary Debug tab)
-            const footerMsg = !eligible
-                ? (unit
-                    ? 'Rear damper blocked · requires IHKA_G05 (0F2830) at 0x78 · see Debug tab'
-                    : 'Identifying vehicle ECUs (read-only 22 F1 50) · see Debug tab for live telemetry')
-                : ihkaArmed
-                    ? (ihkaBusy
-                        ? 'Applying rear climate setting to IHKA4…'
-                        : ihkaSyncSelected
-                            ? 'SYNC active (100% damper) · Adjust scale or press REAR CLIMA to restore automatic control'
-                            : ('REAR CLIMA active · ' + ihkaTemperatureC.toFixed(1) + ' °C (' + mapped.percent + '% damper) · Press REAR CLIMA to restore automatic control'))
-                    : 'Standby · Displaying raw cabin temperature · Press REAR CLIMA to intercept rear damper control';
-            MGU22.drawFooterNotice(cv, t, footerMsg, ihkaArmed ? 'warning' : 'neutral');
+            // Quiet safety notice ONLY if an incompatible IHKA ECU is detected (zero footer clutter otherwise)
+            if (unit && !eligible) {
+                cv.text('Incompatible IHKA ECU at 0x78 · see Debug', p.x + Math.round(p.w / 2), 494, 14,
+                    t.warn, { align: 'center' });
+            }
         }
 
         function drawDebugTab(cv, t) {
@@ -607,19 +529,12 @@ mgu.run({
             else drawDebugTab(cv, theme);
             MGU22.drawSelectionRail(cv, theme, PAGE_ITEMS, page, setPage);
 
-            const snap = ihkaActuator.getSnapshot();
             const eligible = isEligibleIhka(vehicleProfile);
-            const badges = ihkaArmed
-                ? (ihkaSyncSelected
-                    ? [{ text: 'SYNC 100%', color: 'accent' }]
-                    : snap.overrideActive && typeof snap.lastRequestedPosition === 'number'
-                        ? [{ text: 'REAR ' + snap.lastRequestedPosition + '%', color: 'warn' }]
-                        : [{ text: 'REAR ON', color: 'ok' }])
-                : eligible
-                    ? [{ text: 'STANDBY', color: 'accent' }]
-                    : ihkaUnit()
-                        ? [{ text: 'INELIGIBLE', color: 'warn' }]
-                        : [{ text: 'SCANNING', color: 'accent' }];
+            // Keep top HMI strip pure on Climate tab (no Standby/MAX A/C/Rear % badge clutter);
+            // show diagnostic badge only on the temporary Debug tab or if an incompatible ECU blocks writes.
+            const badges = page === 1
+                ? [{ text: 'DEBUG', color: 'accent' }]
+                : (!eligible && ihkaUnit() ? [{ text: 'INELIGIBLE', color: 'warn' }] : []);
             // Empty top page tabs: navigation stays exclusively on the left OEM SelectionBar;
             // Settings remains accessible in the top header strip.
             G.frame(cv, theme, [], -1, badges);

@@ -975,13 +975,14 @@ class Display {
         const sb = this.focusKey === 'scroll' && !this.sheet && this.pageScroll;
         if (sb === true) c.strokeRoundRect(hx + 6, FULL.headH + 6, W - hx - 12, H - this.barH() - FULL.headH - 12, 14, 3, G.withAlpha(t.sel || t.accent, 0.8));
         else if (sb && sb.bar) c.roundRect((sb.bar.x - 2) * k + pl.ox, sb.bar.y * k + pl.oy, (sb.bar.w + 4) * k, sb.bar.h * k, (sb.bar.w / 2 + 2) * k, t.sel || t.accent);
-        // the controller's mark: a white ring in a halo of the theme's colour (clear on a filled button too), the button lifted a little
+        // the controller's mark: MGU22-style refined luminous contour (CursorA0/CursorA1 halo, intensified in edit mode)
         if (pt) {
             const S = t.sel || t.accent, fx = pt.x * k + pl.ox, fy = pt.y * k + pl.oy, fw = pt.w * k, fh = pt.h * k, fr = (pt.r != null ? pt.r : pt.h / 2) * k;
             const editing = !!(pt.opts && typeof pt.opts.isEditing === 'function' && pt.opts.isEditing());
-            c.roundRect(fx, fy, fw, fh, fr, G.withAlpha(editing ? S : '#ffffff', editing ? 0.14 : 0.08));
-            c.strokeRoundRect(fx - 8, fy - 8, fw + 16, fh + 16, fr + 8, editing ? 8 : 6, G.withAlpha(S, editing ? 0.85 : 0.55));
-            c.strokeRoundRect(fx - 4, fy - 4, fw + 8, fh + 8, fr + 4, editing ? 3.5 : 2.5, editing ? S : '#ffffff');
+            const rim = editing ? S : (t.cursorA0 || '#fff5e8');
+            c.roundRect(fx, fy, fw, fh, fr, G.withAlpha(S, editing ? 0.11 : 0.04));
+            c.strokeRoundRect(fx - 3, fy - 3, fw + 6, fh + 6, fr + 3, editing ? 6 : 4, G.withAlpha(S, editing ? 0.56 : 0.34));
+            c.strokeRoundRect(fx - 1, fy - 1, fw + 2, fh + 2, fr + 1, editing ? 2.5 : 1.8, G.withAlpha(rim, editing ? 0.98 : 0.9));
         }
         // the strip's bottom edge continues under the see-through part
         c.fillRect(sx, 0, W - sx, FULL.headH, HMI.headBg);

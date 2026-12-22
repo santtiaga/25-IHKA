@@ -77,21 +77,25 @@ const mockCanvas = {
 };
 
 const theme = MGU22.resolveTheme('mgu22_personal');
-MGU22.drawMgu22Shell(mockCanvas, theme, 'Climate · Rear zone', 'rear_seat');
+MGU22.drawMgu22Shell(mockCanvas, theme, 'Rear climate', 'rear_seat', { showFooter: false });
 MGU22.drawSelectionRail(mockCanvas, theme, [
     { label: 'Climate', shortLabel: 'Climate', icon: 'rear_seat' },
     { label: 'Debug', shortLabel: 'Debug', icon: 'wrench' }
 ], 0, () => {});
-MGU22.drawClimateChromeTile(mockCanvas, theme, 376, 330, 'ac', 'MAX A/C', '0% · MIN', true, theme.cold, {
+MGU22.drawClimateChromeTile(mockCanvas, theme, 370, 382, null, 'MAX A/C', '', true, theme.cold, {
     scale: 1.5, key: 'btn_max_ac', onClick: () => {}
 });
-MGU22.drawClimateChromeTile(mockCanvas, theme, 655, 330, 'temp', 'MAX HEAT', '70% · MAX', false, theme.hot, {
+MGU22.drawClimateChromeTile(mockCanvas, theme, 653, 382, null, 'MAX HEAT', '', false, theme.hot, {
     scale: 1.5, disabled: true, key: 'btn_max_heat', onClick: () => {}
+});
+MGU22.drawClimateChromeTile(mockCanvas, theme, 1219, 382, 'rear_seat', 'REAR CLIMA', '', true, theme.cursorA1, {
+    scale: 1.5, key: 'btn_rear_clima', onClick: () => {}
 });
 
 assert(blits.length >= 18, 'expected OEM surface & icon blits, got ' + blits.length);
-assert.strictEqual(mockCanvas.targets.length, 3, 'expected 2 SelectionBar + 1 active chrome tile target (disabled tile omitted)');
+assert.strictEqual(mockCanvas.targets.length, 4, 'expected 2 SelectionBar + 2 active chrome tile targets (disabled tile omitted)');
 assert.strictEqual(mockCanvas.targets[2].key, 'btn_max_ac');
+assert.strictEqual(mockCanvas.targets[3].key, 'btn_rear_clima');
 
 // 5. Verify segmented gradient colors (cold blue -> neutral -> hot red, active vs inactive)
 const cCold = MGU22.segmentGradientColor(0, true, false);

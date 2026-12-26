@@ -31,7 +31,10 @@ const {
     positionToTemperatureC,
     isSyncReferencePosition,
     formatHexBytes,
-    nrcLabel
+    nrcLabel,
+    ROTARY_DEBOUNCE_MS,
+    TOUCH_DEBOUNCE_MS,
+    createCommandScheduler
 } = require('./ihka_actuator');
 const { ECU } = require('./kit/ecus');
 const { identifyVehicle, createInitialProfile } = require('./vehicle_profile');
@@ -65,7 +68,7 @@ const SIGNAL_LABELS = {
 mgu.run({
     async start(ctx) {
         const { ui, log, signals } = ctx;
-        const appVersion = (ctx.spec && ctx.spec.version) || '0.3.3';
+        const appVersion = (ctx.spec && ctx.spec.version) || '0.3.4';
         const state = new ClimateState();
         let page = 0;
 
@@ -89,8 +92,12 @@ mgu.run({
         let ihkaLastTargetPercent = null;       // Last requested damper target (0..70 or 100)
         let ihkaTemperatureC = 22.0;
         let ihkaTouching = false;
-        let ihkaDebounce = null;
         let scaleRotaryEditing = false;
+        const commandScheduler = createCommandScheduler({
+            rotaryDelayMs: ROTARY_DEBOUNCE_MS,
+            touchDelayMs: TOUCH_DEBOUNCE_MS,
+            execute: (cmd) => executeScheduledCommand(cmd)
+        });
 
         const watch = (key, iface, handlers) => {
             if (!signals || typeof signals.watch !== 'function') {
@@ -596,18 +603,24 @@ mgu.run({
             await render();
         }
 
+        function executeScheduledCommand(cmd) {
+            if (!cmd) return Promise.resolve();
+            if (cmd.type === 'temperature') return executeSendTemperature(cmd.temperatureC);
+            if (cmd.type === 'sync') return executeSendSync();
+            if (cmd.type === 'release') return executeReleaseToAuto(!!cmd.focusRearClima);
+            if (cmd.type === 'read_result') return executeReadResult();
+            return Promise.resolve();
+        }
+
         function toggleScaleRotaryEdit() {
-            if (!ihkaArmed || !isEligibleIhka(vehicleProfile) || ihkaBusy) {
+            if (!ihkaArmed || !isEligibleIhka(vehicleProfile)) {
                 scaleRotaryEditing = false;
                 return render();
             }
             if (scaleRotaryEditing) {
                 scaleRotaryEditing = false;
-                if (ihkaDebounce !== null) {
-                    clearTimeout(ihkaDebounce);
-                    ihkaDebounce = null;
-                    sendIhkaTemperature();
-                    return;
+                if (commandScheduler.flushDelayed()) {
+                    return render();
                 }
                 return render();
             }
@@ -622,7 +635,7 @@ mgu.run({
         }
 
         function stepIhkaTemperatureRotary(deltaSteps) {
-            if (!ihkaArmed || !isEligibleIhka(vehicleProfile) || ihkaBusy) return;
+            if (!ihkaArmed || !isEligibleIhka(vehicleProfile)) return;
             const step = Number(deltaSteps) || 0;
             if (!step) return;
             const next = snapTempC(ihkaTemperatureC + step * TEMP_STEP);
@@ -631,18 +644,19 @@ mgu.run({
             ihkaSyncSelected = false;
             const mapped = temperatureToPosition(ihkaTemperatureC);
             ihkaLastTargetPercent = mapped.percent;
-            ihkaLastResult = 'Target ' + ihkaTemperatureC.toFixed(1) + ' °C -> ' + mapped.percent + '% (500 ms debounce)';
+            ihkaLastResult = 'Target ' + ihkaTemperatureC.toFixed(1) + ' °C -> ' + mapped.percent +
+                '% (' + ROTARY_DEBOUNCE_MS + ' ms rotary delay)';
             render();
-            scheduleIhkaTemperature();
+            commandScheduler.scheduleRotary({ type: 'temperature', temperatureC: ihkaTemperatureC });
         }
 
         function toggleRearClimaArm() {
-            if (ihkaBusy) return;
             if (!ihkaArmed) {
                 if (!isEligibleIhka(vehicleProfile)) {
                     ihkaLastResult = 'Blocked: exact IHKA_G05 (0F2830) at 0x78 is required';
                     return render();
                 }
+                commandScheduler.cancel();
                 ihkaArmed = true;
                 ihkaSyncSelected = false;
                 ihkaCommandSentThisArm = false;
@@ -663,21 +677,18 @@ mgu.run({
             return releaseToAuto();
         }
 
-        async function releaseToAuto() {
-            if (ihkaBusy) return;
-            if (ihkaDebounce !== null) {
-                clearTimeout(ihkaDebounce);
-                ihkaDebounce = null;
-            }
-            scaleRotaryEditing = false;
+        function releaseToAuto() {
             const snap = ihkaActuator.getSnapshot();
             const needStop = isEligibleIhka(vehicleProfile) &&
-                (ihkaCommandSentThisArm || snap.overrideActive || snap.sessionMode === 'extended' || ihkaSyncSelected);
+                (ihkaCommandSentThisArm || commandScheduler.isBusy() || snap.overrideActive ||
+                    snap.sessionMode === 'extended' || ihkaSyncSelected);
             const focusWasActiveCtrl = currentFocusKey() === 'tgt:rear_scale' ||
                 currentFocusKey() === 'tgt:btn_max_ac' ||
                 currentFocusKey() === 'tgt:btn_max_heat' ||
                 currentFocusKey() === 'tgt:btn_sync';
 
+            commandScheduler.cancel();
+            scaleRotaryEditing = false;
             ihkaArmed = false;
             ihkaSyncSelected = false;
             ihkaLastTargetPercent = null;
@@ -686,11 +697,16 @@ mgu.run({
 
             if (!needStop) {
                 ihkaLastResult = 'REAR CLIMA off · automatic IHKA4 / B58 control';
-                await render();
-                if (focusWasActiveCtrl) setFocusTarget('btn_rear_clima');
-                return;
+                return render().then(() => {
+                    if (focusWasActiveCtrl) setFocusTarget('btn_rear_clima');
+                });
             }
 
+            // Immediate 0 ms StopRoutine (31 02) + DefaultSession (10 01)
+            return commandScheduler.sendImmediate({ type: 'release', focusRearClima: focusWasActiveCtrl });
+        }
+
+        async function executeReleaseToAuto(focusRearClima) {
             ihkaBusy = true;
             ihkaLastResult = 'TX 31 02 A1 22 17 (releasing damper to IHKA4 / B58 auto)…';
             await render();
@@ -712,7 +728,7 @@ mgu.run({
             } finally {
                 ihkaBusy = false;
                 await render();
-                if (focusWasActiveCtrl) setFocusTarget('btn_rear_clima');
+                if (focusRearClima) setFocusTarget('btn_rear_clima');
             }
         }
 
@@ -728,7 +744,7 @@ mgu.run({
         }
 
         function updateIhkaTemperatureFromX(x) {
-            if (!ihkaArmed || ihkaBusy) return;
+            if (!ihkaArmed) return;
             const rt = MGU22.LAYOUT.rearTrack;
             const ratio = Math.max(0, Math.min(1, (x - rt.left) / (rt.right - rt.left)));
             const halfDegreeIndex = Math.round(ratio * (TEMP_POSITIONS - 1));
@@ -741,42 +757,28 @@ mgu.run({
         }
 
         function commandPresetPosition(percent) {
-            if (!ihkaArmed || ihkaBusy) return;
+            if (!ihkaArmed) return;
             if (!isEligibleIhka(vehicleProfile)) {
                 ihkaLastResult = 'Blocked: exact IHKA_G05 (0F2830) at 0x78 is required';
                 return render();
-            }
-            if (ihkaDebounce !== null) {
-                clearTimeout(ihkaDebounce);
-                ihkaDebounce = null;
             }
             scaleRotaryEditing = false;
             ihkaSyncSelected = false;
             ihkaTemperatureC = positionToTemperatureC(percent);
             ihkaLastTargetPercent = percent;
-            return sendIhkaTemperature();
+            // Immediate 0 ms dispatch for MAX A/C and MAX HEAT (cancels any pending rotary timer)
+            return commandScheduler.sendImmediate({ type: 'temperature', temperatureC: ihkaTemperatureC });
         }
 
-        function scheduleIhkaTemperature() {
-            if (ihkaDebounce !== null) clearTimeout(ihkaDebounce);
-            if (!ihkaArmed || ihkaBusy) {
-                render();
-                return;
-            }
-            ihkaDebounce = setTimeout(() => {
-                ihkaDebounce = null;
-                if (!ihkaTouching && ihkaArmed) sendIhkaTemperature();
-            }, 500);
-        }
-
-        async function sendIhkaTemperature() {
-            if (!ihkaArmed || ihkaBusy) return;
+        async function executeSendTemperature(tempC) {
+            if (!ihkaArmed || ihkaTouching) return;
             if (!isEligibleIhka(vehicleProfile)) {
                 ihkaLastResult = 'Blocked: exact IHKA_G05 (0F2830) at 0x78 is required';
                 await render();
                 return;
             }
-            const target = temperatureToPosition(ihkaTemperatureC);
+            const sendTemp = Number.isFinite(Number(tempC)) ? snapTempC(tempC) : ihkaTemperatureC;
+            const target = temperatureToPosition(sendTemp);
             ihkaSyncSelected = false;
             ihkaLastTargetPercent = target.percent;
             ihkaBusy = true;
@@ -807,18 +809,26 @@ mgu.run({
             }
         }
 
-        async function sendIhkaSync() {
-            if (!ihkaArmed || ihkaBusy) return;
+        function sendIhkaSync() {
+            if (!ihkaArmed) return;
+            if (!isEligibleIhka(vehicleProfile)) {
+                ihkaLastResult = 'Blocked: discovered IHKA_G05 (0F2830) at 0x78 is required';
+                return render();
+            }
+            scaleRotaryEditing = false;
+            ihkaSyncSelected = true;
+            ihkaLastTargetPercent = 100;
+            // Immediate 0 ms dispatch for SYNC (cancels any pending rotary timer)
+            return commandScheduler.sendImmediate({ type: 'sync' });
+        }
+
+        async function executeSendSync() {
+            if (!ihkaArmed) return;
             if (!isEligibleIhka(vehicleProfile)) {
                 ihkaLastResult = 'Blocked: discovered IHKA_G05 (0F2830) at 0x78 is required';
                 await render();
                 return;
             }
-            if (ihkaDebounce !== null) {
-                clearTimeout(ihkaDebounce);
-                ihkaDebounce = null;
-            }
-            scaleRotaryEditing = false;
             ihkaSyncSelected = true;
             ihkaLastTargetPercent = 100;
             ihkaBusy = true;
@@ -846,8 +856,15 @@ mgu.run({
             }
         }
 
-        async function readIhkaResult() {
-            if (ihkaBusy) return;
+        function readIhkaResult() {
+            if (!isEligibleIhka(vehicleProfile)) {
+                ihkaLastResult = 'Blocked: discovered IHKA_G05 (0F2830) at 0x78 is required';
+                return render();
+            }
+            return commandScheduler.sendImmediate({ type: 'read_result' });
+        }
+
+        async function executeReadResult() {
             if (!isEligibleIhka(vehicleProfile)) {
                 ihkaLastResult = 'Blocked: discovered IHKA_G05 (0F2830) at 0x78 is required';
                 await render();
@@ -936,10 +953,10 @@ mgu.run({
             const rt = MGU22.LAYOUT.rearTrack;
             if (phase === 1) {
                 if (y < rt.boxY || y > rt.boxY + rt.boxH ||
-                    x < rt.boxX || x > rt.boxX + rt.boxW ||
-                    ihkaBusy) {
+                    x < rt.boxX || x > rt.boxX + rt.boxW) {
                     return false;
                 }
+                commandScheduler.cancel();
                 scaleRotaryEditing = false;
                 ihkaTouching = true;
                 updateIhkaTemperatureFromX(x);
@@ -953,14 +970,17 @@ mgu.run({
             if (phase === 3) {
                 updateIhkaTemperatureFromX(x);
                 ihkaTouching = false;
-                scheduleIhkaTemperature();
+                commandScheduler.scheduleTouch({ type: 'temperature', temperatureC: ihkaTemperatureC });
                 return true;
             }
             return true;
         });
 
         if (typeof process !== 'undefined' && process && typeof process.once === 'function') {
-            process.once('beforeExit', () => ihkaActuator.dispose());
+            process.once('beforeExit', () => {
+                commandScheduler.cancel();
+                ihkaActuator.dispose();
+            });
         }
 
         ctx.loop('MAIN', 4, render);

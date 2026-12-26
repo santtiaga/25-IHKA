@@ -424,7 +424,9 @@ async function main() {
             assert.deepStrictEqual(startReq.data, [0x01, 0xA1, 0x22, 0x17, 0x35], 'Expected 25.0 °C -> 53% (0x35)');
         }));
 
-        // 2b. Live rotary edit-mode visual check (MGU22 IsEditMode dual-beam glow + moving thermal pointer halo)
+        // 2b. Live rotary edit-mode visual check + real 1200 ms sliding debounce verification:
+        //     - Continuing to turn every 650 ms MUST send ZERO intermediate UDS 0x31 frames
+        //     - Once turning stops, a single final 31 01 A1 22 17 35 (25.0 °C / 53%) fires after 1200 ms
         results.push(await runScenario('02b_id7_scale_rotary_editing', stageDist, catalogFile, 'ice', async (hu, sig, tel) => {
             clickCanvasTarget(hu, 'btn_rear_clima');
             await waitForTarget(hu, 'rear_scale', 1500);
@@ -435,22 +437,54 @@ async function main() {
             assert.strictEqual(hu.display.focusKey, 'tgt:rear_scale');
             sendRotary(hu, 101, true, 0);
             sendRotary(hu, 101, false, 0);
+
+            // Step 1: +2 clicks (21.5 -> 22.5 °C), pause 650 ms -> MUST NOT send!
+            sendRotary(hu, 103, false, 0);
+            await sleep(650);
+            assert.strictEqual(tel.tasuRequests.filter((r) => r.sid === 0x31).length, 0,
+                'Rotary must NOT send intermediate 0x31 after 650 ms while user keeps turning');
+
+            // Step 2: +2 clicks (22.5 -> 23.5 °C), pause 650 ms -> STILL MUST NOT send!
+            sendRotary(hu, 105, false, 0);
+            await sleep(650);
+            assert.strictEqual(tel.tasuRequests.filter((r) => r.sid === 0x31).length, 0,
+                'Rotary must keep deferring 0x31 across continued turns');
+
+            // Step 3: +3 clicks (23.5 -> 25.0 °C), check still 0 at +150 ms, then fires ONCE after 1200 ms!
             sendRotary(hu, 108, false, 0);
-            await sleep(80);
+            await sleep(150);
+            assert.strictEqual(tel.tasuRequests.filter((r) => r.sid === 0x31).length, 0,
+                'Rotary must still wait for 1200 ms debounce before sending');
+            await sleep(1250);
             await hu.loopFn();
+
+            const rotaryStarts = tel.tasuRequests.filter((r) => r.target === 0x78 && r.sid === 0x31 && r.data[0] === 0x01);
+            assert.strictEqual(rotaryStarts.length, 1,
+                'Expected exactly ONE final 31 01 after rotary turning stops, got: ' + rotaryStarts.length);
+            assert.deepStrictEqual(rotaryStarts[0].data, [0x01, 0xA1, 0x22, 0x17, 0x35],
+                'Expected final coalesced rotary command 25.0 °C -> 53% (0x35)');
         }));
 
-        // 3. MAX A/C (0% / 16.0 °C / 0x00) & Rotary Edit Active visual check
+        // 3. MAX A/C (0% / 16.0 °C / 0x00): MUST send immediately (0 ms delay) AND cancel any pending rotary timer!
         results.push(await runScenario('03_id7_max_ac_0pct', stageDist, catalogFile, 'ice', async (hu, sig, tel) => {
             clickCanvasTarget(hu, 'btn_rear_clima');
             await waitForTarget(hu, 'btn_max_ac', 1500);
+
+            // Start turning rotary (+4 clicks) so a 1200 ms rotary debounce is pending, then press MAX A/C immediately
+            sendRotary(hu, 100, false, 0);
+            sendRotary(hu, 101, false, 0);
+            sendRotary(hu, 101, true, 0);
+            sendRotary(hu, 101, false, 0);
+            sendRotary(hu, 105, false, 0);
+            assert.strictEqual(tel.tasuRequests.filter((r) => r.sid === 0x31).length, 0);
+
             clickCanvasTarget(hu, 'btn_max_ac');
-            await sleep(180);
+            await sleep(120);
             await hu.loopFn();
 
-            const req = tel.tasuRequests.find((r) => r.target === 0x78 && r.sid === 0x31 && r.data[0] === 0x01);
-            assert(req, 'Expected UDS 31 01 for MAX A/C');
-            assert.deepStrictEqual(req.data, [0x01, 0xA1, 0x22, 0x17, 0x00], 'MAX A/C must command 0% (0x00)');
+            const reqs = tel.tasuRequests.filter((r) => r.target === 0x78 && r.sid === 0x31 && r.data[0] === 0x01);
+            assert.strictEqual(reqs.length, 1, 'MAX A/C must send immediately (0 ms delay) without waiting on rotary debounce');
+            assert.deepStrictEqual(reqs[0].data, [0x01, 0xA1, 0x22, 0x17, 0x00], 'MAX A/C must command 0% (0x00)');
         }));
 
         // 4. MAX HEAT (70% / 28.0 °C / 0x46) with Extended Session (10 03) escalation + Sport theme

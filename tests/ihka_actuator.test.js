@@ -237,6 +237,125 @@ assert.strictEqual(isEligibleIhka({ status: 'identified', units: [{ address: 0x1
     assert.strictEqual(actD.auditLog[0].rxHex, 'TIMEOUT');
     assert.strictEqual(actD.auditLog[0].receivedAt, resTimeout.receivedAt);
 
+    // Scenario E: Coalescing rotary debounce (1200 ms) vs immediate 0 ms buttons
+    const { ROTARY_DEBOUNCE_MS, TOUCH_DEBOUNCE_MS, createCommandScheduler } = require('../ihka_actuator');
+    assert.strictEqual(ROTARY_DEBOUNCE_MS, 1200);
+    assert.strictEqual(TOUCH_DEBOUNCE_MS, 500);
+
+    // Deterministic fake clock for timer tests
+    let fakeNow = 0;
+    let nextTimerId = 1;
+    const timers = new Map();
+    const fakeSetTimer = (fn, ms) => {
+        const id = nextTimerId++;
+        timers.set(id, { at: fakeNow + ms, fn: fn });
+        return id;
+    };
+    const fakeClearTimer = (id) => { timers.delete(id); };
+    const advanceMs = async (ms) => {
+        const target = fakeNow + ms;
+        while (true) {
+            let earliestId = null;
+            let earliestAt = Infinity;
+            timers.forEach((entry, id) => {
+                if (entry.at <= target && entry.at < earliestAt) {
+                    earliestAt = entry.at;
+                    earliestId = id;
+                }
+            });
+            if (earliestId === null) break;
+            const entry = timers.get(earliestId);
+            timers.delete(earliestId);
+            fakeNow = entry.at;
+            entry.fn();
+            await Promise.resolve();
+            await Promise.resolve();
+            await Promise.resolve();
+        }
+        fakeNow = target;
+    };
+
+    const executed = [];
+    let releaseDeferred = null;
+    const sched = createCommandScheduler({
+        setTimer: fakeSetTimer,
+        clearTimer: fakeClearTimer,
+        execute: (cmd) => {
+            executed.push({ at: fakeNow, cmd: cmd });
+            if (cmd.hold) {
+                return new Promise((resolve) => { releaseDeferred = resolve; });
+            }
+            return Promise.resolve();
+        }
+    });
+
+    // E1: Continuous rotary turning (even with 700-900 ms gaps!) sends ZERO intermediate frames
+    sched.scheduleRotary({ type: 'temperature', temperatureC: 22.0 });
+    await advanceMs(700);
+    assert.strictEqual(executed.length, 0, 'Must not send at 700 ms while rotary keeps turning');
+    sched.scheduleRotary({ type: 'temperature', temperatureC: 22.5 });
+    await advanceMs(900);
+    assert.strictEqual(executed.length, 0, 'Must not send at 900 ms while rotary keeps turning');
+    sched.scheduleRotary({ type: 'temperature', temperatureC: 23.0 });
+    await advanceMs(1199);
+    assert.strictEqual(executed.length, 0, 'Must not send before full 1200 ms rotary delay elapses');
+    await advanceMs(1);
+    assert.strictEqual(executed.length, 1, 'Must send single coalesced command at 1200 ms');
+    assert.strictEqual(executed[0].cmd.temperatureC, 23.0);
+
+    // E2: Immediate buttons (MAX A/C, MAX HEAT, SYNC, REAR CLIMA OFF) execute at 0 ms & cancel rotary timer
+    sched.scheduleRotary({ type: 'temperature', temperatureC: 24.5 });
+    await advanceMs(400);
+    assert.strictEqual(sched.hasPendingTimer(), true);
+    await sched.sendImmediate({ type: 'temperature', temperatureC: 16.0, source: 'MAX A/C' });
+    assert.strictEqual(sched.hasPendingTimer(), false, 'Immediate button must cancel pending rotary timer');
+    assert.strictEqual(executed.length, 2);
+    assert.strictEqual(executed[1].at, fakeNow, 'MAX A/C must execute with 0 ms delay');
+    assert.strictEqual(executed[1].cmd.temperatureC, 16.0);
+    await advanceMs(2000);
+    assert.strictEqual(executed.length, 2, 'Cancelled rotary command must never fire later');
+
+    // E3: Explicit knob confirm (flushDelayed) sends immediately once, second call is a no-op
+    sched.scheduleRotary({ type: 'temperature', temperatureC: 25.0 });
+    await advanceMs(250);
+    assert.strictEqual(sched.flushDelayed(), true);
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.strictEqual(executed.length, 3);
+    assert.strictEqual(executed[2].cmd.temperatureC, 25.0);
+    assert.strictEqual(sched.flushDelayed(), false, 'Second flush must not duplicate-send');
+
+    // E4: Rotary turning while an earlier UDS request is still in-flight must NOT be dropped or fire early
+    const pHold = sched.sendImmediate({ type: 'temperature', temperatureC: 28.0, hold: true });
+    assert.strictEqual(sched.isBusy(), true);
+    assert.strictEqual(executed.length, 4);
+    sched.scheduleRotary({ type: 'temperature', temperatureC: 26.5 });
+    await advanceMs(300);
+    // In-flight UDS finishes while user is still inside the 1200 ms rotary debounce window
+    releaseDeferred();
+    await pHold;
+    assert.strictEqual(sched.isBusy(), false);
+    assert.strictEqual(executed.length, 4, 'Completing in-flight UDS must NOT prematurely flush active rotary timer');
+    await advanceMs(500);
+    sched.scheduleRotary({ type: 'temperature', temperatureC: 26.0 });
+    await advanceMs(1199);
+    assert.strictEqual(executed.length, 4);
+    await advanceMs(1);
+    assert.strictEqual(executed.length, 5);
+    assert.strictEqual(executed[4].cmd.temperatureC, 26.0);
+
+    // E5: Immediate button pressed while UDS is in-flight queues and fires at 0 ms right after completion
+    const pHold2 = sched.sendImmediate({ type: 'temperature', temperatureC: 22.0, hold: true });
+    sched.sendImmediate({ type: 'sync' });
+    assert.strictEqual(executed.length, 6);
+    releaseDeferred();
+    await pHold2;
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.strictEqual(executed.length, 7);
+    assert.strictEqual(executed[6].cmd.type, 'sync');
+
     actA.dispose();
     actB.dispose();
     actC.dispose();

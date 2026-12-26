@@ -2,7 +2,7 @@
   "id": "santtiaga_25ihka",
   "title": "2.5 Zone Climate",
   "description": "Rear climate control and IHKA diagnostics for BMW MGU",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "vendor": "custom",
   "loggingId": "OAZC",
   "iconGlyph": "temp",

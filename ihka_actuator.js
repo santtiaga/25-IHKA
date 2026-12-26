@@ -582,6 +582,117 @@ class IhkaActuator {
     }
 }
 
+const ROTARY_DEBOUNCE_MS = 1200;
+const TOUCH_DEBOUNCE_MS = 500;
+
+/**
+ * Coalescing command scheduler for iDrive rotary vs immediate preset/IHKA buttons.
+ *
+ * - scheduleRotary(cmd): sliding debounce (default 1200 ms). Resets on every rotary
+ *   detent so no intermediate UDS 0x31 frames are sent while the user keeps turning.
+ * - sendImmediate(cmd): cancels any pending rotary/touch timer and dispatches with
+ *   0 ms delay (used by MAX A/C, MAX HEAT, SYNC, and REAR CLIMA / IHKA buttons).
+ * - If a UDS request is currently in-flight on TASU, incoming commands are coalesced
+ *   (latest intent wins) instead of being silently dropped.
+ */
+function createCommandScheduler(options) {
+    const opts = options || {};
+    const execute = typeof opts.execute === 'function' ? opts.execute : () => Promise.resolve();
+    const setTimer = typeof opts.setTimer === 'function' ? opts.setTimer : setTimeout;
+    const clearTimer = typeof opts.clearTimer === 'function' ? opts.clearTimer : clearTimeout;
+    const rotaryDelayMs = Number.isFinite(Number(opts.rotaryDelayMs))
+        ? Math.max(0, Number(opts.rotaryDelayMs))
+        : ROTARY_DEBOUNCE_MS;
+    const touchDelayMs = Number.isFinite(Number(opts.touchDelayMs))
+        ? Math.max(0, Number(opts.touchDelayMs))
+        : TOUCH_DEBOUNCE_MS;
+
+    let timer = null;
+    let pendingDelayed = null;
+    let queuedAfterBusy = null;
+    let inFlight = false;
+
+    function clearPendingTimer() {
+        if (timer !== null) {
+            clearTimer(timer);
+            timer = null;
+        }
+        pendingDelayed = null;
+    }
+
+    function dispatchNow(cmd) {
+        if (inFlight) {
+            queuedAfterBusy = cmd;
+            return Promise.resolve();
+        }
+        inFlight = true;
+        let p;
+        try {
+            p = Promise.resolve(execute(cmd));
+        } catch (err) {
+            p = Promise.reject(err);
+        }
+        return p
+            .catch(() => {})
+            .then(() => {
+                inFlight = false;
+                if (queuedAfterBusy !== null && timer === null) {
+                    const next = queuedAfterBusy;
+                    queuedAfterBusy = null;
+                    return dispatchNow(next);
+                }
+                return undefined;
+            });
+    }
+
+    function scheduleDelayed(cmd, delayMs) {
+        clearPendingTimer();
+        // A newer rotary/touch adjustment supersedes any previously queued post-busy action
+        queuedAfterBusy = null;
+        pendingDelayed = cmd;
+        timer = setTimer(() => {
+            timer = null;
+            const ready = pendingDelayed;
+            pendingDelayed = null;
+            if (ready !== null) {
+                dispatchNow(ready);
+            }
+        }, delayMs);
+    }
+
+    return {
+        rotaryDelayMs: rotaryDelayMs,
+        touchDelayMs: touchDelayMs,
+        scheduleRotary(cmd) {
+            scheduleDelayed(cmd, rotaryDelayMs);
+        },
+        scheduleTouch(cmd) {
+            scheduleDelayed(cmd, touchDelayMs);
+        },
+        sendImmediate(cmd) {
+            clearPendingTimer();
+            return dispatchNow(cmd);
+        },
+        flushDelayed() {
+            if (timer === null || pendingDelayed === null) return false;
+            const ready = pendingDelayed;
+            clearPendingTimer();
+            dispatchNow(ready);
+            return true;
+        },
+        cancel() {
+            clearPendingTimer();
+            queuedAfterBusy = null;
+        },
+        hasPendingTimer() {
+            return timer !== null;
+        },
+        isBusy() {
+            return inFlight;
+        }
+    };
+}
+
 module.exports = {
     ECU_IHKA,
     IHKA_G05_SGBD,
@@ -598,6 +709,8 @@ module.exports = {
     SYNC_REFERENCE_POSITIONS,
     SESSION_REQUIRED_NRCS,
     KEEP_ALIVE_INTERVAL_MS,
+    ROTARY_DEBOUNCE_MS,
+    TOUCH_DEBOUNCE_MS,
     NRC_LABELS,
     formatHexBytes,
     nrcLabel,
@@ -612,5 +725,6 @@ module.exports = {
     parseRoutineReply,
     parseServiceRoutineReply,
     isEligibleIhka,
+    createCommandScheduler,
     IhkaActuator
 };
